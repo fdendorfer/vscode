@@ -116,8 +116,9 @@ export class LineNumbersOverlay extends DynamicViewOverlay {
 	// --- end event handlers
 
 	private _getLineRenderLineNumber(viewLineNumber: number): string {
-		const modelPosition = this._context.viewModel.coordinatesConverter.convertViewPositionToModelPosition(new Position(viewLineNumber, 1));
-		if (modelPosition.column !== 1) {
+		const converter = this._context.viewModel.coordinatesConverter;
+		const modelPosition = converter.convertViewPositionToModelPosition(new Position(viewLineNumber, 1));
+		if (modelPosition.column !== 1 && converter.getViewLineNumberOfModelPosition(modelPosition.lineNumber, 1) !== viewLineNumber) {
 			return '';
 		}
 		const modelLineNumber = modelPosition.lineNumber;

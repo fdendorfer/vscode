@@ -8,7 +8,7 @@ import { WrappingIndent } from '../config/editorOptions.js';
 import { FontInfo } from '../config/fontInfo.js';
 import { IPosition, Position } from '../core/position.js';
 import { Range } from '../core/range.js';
-import { IModelDecoration, IModelDeltaDecoration, ITextModel, PositionAffinity } from '../model.js';
+import { IModelDecoration, IModelDeltaDecoration, ITextModel, PositionAffinity, TrackedRangeStickiness } from '../model.js';
 import { IActiveIndentGuideInfo, BracketGuideOptions, IndentGuide, IndentGuideHorizontalLine } from '../textModelGuides.js';
 import { ModelDecorationOptions } from '../model/textModel.js';
 import * as viewEvents from '../viewEvents.js';
@@ -16,7 +16,8 @@ import { createModelLineProjection, IModelLineProjection } from './modelLineProj
 import { ILineBreaksComputer, ModelLineProjectionData, InjectedText, ILineBreaksComputerFactory, ILineBreaksComputerContext } from '../modelLineProjectionData.js';
 import { ConstantTimePrefixSumComputer } from '../model/prefixSumComputer.js';
 import { ViewLineData } from '../viewModel.js';
-import { LineTokens } from '../tokens/lineTokens.js';
+import { IViewLineTokens, LineTokens } from '../tokens/lineTokens.js';
+import { InlineDecoration } from './inlineDecorations.js';
 import { ICoordinatesConverter, IdentityCoordinatesConverter } from '../coordinatesConverter.js';
 import { LineInjectedText } from '../textModelEvents.js';
 
@@ -28,8 +29,8 @@ export interface IViewModelLines extends IDisposable {
 	getHiddenAreas(): Range[];
 	setHiddenAreas(_ranges: readonly Range[]): boolean;
 	/**
-	 * Each range starts at the end of a visible line and ends in a hidden line. The text of the
-	 * hidden line after the range end is shown at the end of the visible line.
+	 * Each range lies within one line that follows hidden lines. Its text is shown at the end of the
+	 * nearest visible line above. A visible line no longer shows the range itself.
 	 */
 	setJoinedRanges(ranges: readonly Range[]): boolean;
 
@@ -140,7 +141,7 @@ export class ViewModelLinesFromProjectedModel implements IViewModelLines {
 		if (ranges.length === oldRanges.length && ranges.every((range, i) => oldRanges[i]?.equalsRange(range))) {
 			return false;
 		}
-		this.joinedRangeDecorationIds = this.model.deltaDecorations(this.joinedRangeDecorationIds, ranges.map(range => ({ range, options: ModelDecorationOptions.EMPTY })));
+		this.joinedRangeDecorationIds = this.model.deltaDecorations(this.joinedRangeDecorationIds, ranges.map(range => ({ range, options: range.endColumn === this.model.getLineMaxColumn(range.endLineNumber) ? JOINED_LINE_END_OPTIONS : JOINED_RANGE_OPTIONS })));
 		this.joinsGeneration++;
 		return true;
 	}
@@ -154,20 +155,41 @@ export class ViewModelLinesFromProjectedModel implements IViewModelLines {
 		const byJoinedLine = new Map<number, number>();
 		for (const id of this.joinedRangeDecorationIds) {
 			const range = this.model.getDecorationRange(id);
-			if (!range || range.startLineNumber >= range.endLineNumber || range.endLineNumber > this.modelLineProjections.length || !this.modelLineProjections[range.startLineNumber - 1].isVisible()) {
+			if (!range || range.isEmpty() || range.startLineNumber !== range.endLineNumber || range.startLineNumber > this.modelLineProjections.length) {
 				continue;
 			}
-			let isJoinable = true;
-			for (let lineIndex = range.startLineNumber; lineIndex < range.endLineNumber && isJoinable; lineIndex++) {
-				isJoinable = !this.modelLineProjections[lineIndex].isVisible();
+			const joinedLineNumber = range.startLineNumber;
+			const projection = this.modelLineProjections[joinedLineNumber - 1];
+			const isCut = projection.isVisible();
+			if (isCut && (projection.getViewLineCount() !== 1 || projection.getViewPositionOfModelPosition(1, range.endColumn).column !== range.endColumn)) {
+				continue;
 			}
-			if (isJoinable) {
-				byStartLine.set(range.startLineNumber, { joinedLineNumber: range.endLineNumber, fromColumn: range.endColumn });
-				byJoinedLine.set(range.endLineNumber, range.startLineNumber);
+			let startLineNumber = joinedLineNumber - 1;
+			while (startLineNumber >= 1 && !this.modelLineProjections[startLineNumber - 1].isVisible()) {
+				startLineNumber--;
 			}
+			if (startLineNumber < 1 || (isCut && startLineNumber === joinedLineNumber - 1) || byStartLine.has(startLineNumber)) {
+				continue;
+			}
+			const joinedToColumn = isCut ? range.startColumn + this.model.getValueInRange(range).trimEnd().length : range.endColumn;
+			byStartLine.set(startLineNumber, { joinedLineNumber, fromColumn: range.startColumn, toColumn: range.endColumn, joinedToColumn, isCut });
+			byJoinedLine.set(joinedLineNumber, startLineNumber);
 		}
 		this.joinsCache = { versionId, generation: this.joinsGeneration, byStartLine, byJoinedLine };
 		return this.joinsCache;
+	}
+
+	/**
+	 * Returns the join whose text is removed from the given view line, if any.
+	 */
+	private getCutOfViewLine(info: ViewLineInfo): LineJoin | undefined {
+		if (this.joinedRangeDecorationIds.length === 0) {
+			return undefined;
+		}
+		const joins = this.getJoins();
+		const startLineNumber = joins.byJoinedLine.get(info.modelLineNumber);
+		const join = startLineNumber !== undefined ? joins.byStartLine.get(startLineNumber) : undefined;
+		return join?.isCut ? join : undefined;
 	}
 
 	/**
@@ -185,11 +207,43 @@ export class ViewModelLinesFromProjectedModel implements IViewModelLines {
 	}
 
 	private getJoinedText(join: LineJoin): string {
-		return this.model.getLineContent(join.joinedLineNumber).substring(join.fromColumn - 1);
+		return this.model.getLineContent(join.joinedLineNumber).substring(join.fromColumn - 1, join.joinedToColumn - 1);
 	}
 
+	/**
+	 * The max column of a view line without text joined to its end.
+	 */
 	private getBaseMaxColumnOfViewLine(info: ViewLineInfo): number {
-		return this.modelLineProjections[info.modelLineNumber - 1].getViewLineMaxColumn(this.model, info.modelLineNumber, info.modelLineWrappedLineIdx);
+		const cut = this.getCutOfViewLine(info);
+		const maxColumn = this.modelLineProjections[info.modelLineNumber - 1].getViewLineMaxColumn(this.model, info.modelLineNumber, info.modelLineWrappedLineIdx);
+		return cut ? maxColumn - (cut.toColumn - cut.fromColumn) : maxColumn;
+	}
+
+	private withCut(data: ViewLineData, cut: LineJoin): ViewLineData {
+		const cutStart = cut.fromColumn - 1;
+		const cutLength = cut.toColumn - cut.fromColumn;
+		const shift = (offset: number) => offset <= cutStart ? offset : Math.max(cutStart, offset - cutLength);
+		const tokens: number[] = [];
+		for (let i = 0; i < data.tokens.getCount(); i++) {
+			const endOffset = shift(data.tokens.getEndOffset(i));
+			if (tokens.length === 0 || endOffset > tokens[tokens.length - 2]) {
+				tokens.push(endOffset, data.tokens.getMetadata(i));
+			}
+		}
+		const content = data.content.substring(0, cutStart) + data.content.substring(cutStart + cutLength);
+		const inlineDecorations = data.inlineDecorations?.map(d => new InlineDecoration(new Range(d.range.startLineNumber, shift(d.range.startColumn - 1) + 1, d.range.endLineNumber, shift(d.range.endColumn - 1) + 1), d.inlineClassName, d.type)) ?? null;
+		return new ViewLineData(content, data.continuesWithWrappedLine, data.minColumn, content.length + 1, data.startVisibleColumn, this.createTokens(tokens, content, data.tokens), inlineDecorations);
+	}
+
+	private createTokens(tokens: number[], content: string, source: IViewLineTokens): IViewLineTokens {
+		return new LineTokens(new Uint32Array(tokens), content, source.languageIdCodec);
+	}
+
+	private withJoins(data: ViewLineData, info: ViewLineInfo): ViewLineData {
+		const cut = this.getCutOfViewLine(info);
+		const join = this.getJoinOfViewLine(info);
+		const withCut = cut ? this.withCut(data, cut) : data;
+		return join ? this.withJoinedLine(withCut, join) : withCut;
 	}
 
 	private withJoinedLine(data: ViewLineData, join: LineJoin): ViewLineData {
@@ -211,7 +265,7 @@ export class ViewModelLinesFromProjectedModel implements IViewModelLines {
 			data.minColumn,
 			content.length + 1,
 			data.startVisibleColumn,
-			new LineTokens(new Uint32Array(tokens), content, data.tokens.languageIdCodec),
+			this.createTokens(tokens, content, data.tokens),
 			data.inlineDecorations
 		);
 	}
@@ -359,7 +413,8 @@ export class ViewModelLinesFromProjectedModel implements IViewModelLines {
 			return true;
 		}
 		const startLineNumber = this.joinedRangeDecorationIds.length ? this.getJoins().byJoinedLine.get(modelLineNumber) : undefined;
-		return startLineNumber !== undefined && _modelColumn >= this.getJoins().byStartLine.get(startLineNumber)!.fromColumn;
+		const join = startLineNumber !== undefined ? this.getJoins().byStartLine.get(startLineNumber) : undefined;
+		return !!join && _modelColumn >= join.fromColumn && _modelColumn <= join.toColumn;
 	}
 
 	public getModelLineViewLineCount(modelLineNumber: number): number {
@@ -533,9 +588,11 @@ export class ViewModelLinesFromProjectedModel implements IViewModelLines {
 
 		this.projectedModelLineLineCounts.setValue(lineIndex, newOutputLineCount);
 
-		const joinedIntoLineNumber = !isVisible && this.joinedRangeDecorationIds.length ? this.getJoins().byJoinedLine.get(lineNumber) : undefined;
-		if (joinedIntoLineNumber !== undefined && changeFrom > changeTo) {
-			changeFrom = changeTo = this.projectedModelLineLineCounts.getPrefixSum(joinedIntoLineNumber);
+		const joinedIntoLineNumber = this.joinedRangeDecorationIds.length ? this.getJoins().byJoinedLine.get(lineNumber) : undefined;
+		if (joinedIntoLineNumber !== undefined) {
+			const joinedIntoViewLineNumber = this.projectedModelLineLineCounts.getPrefixSum(joinedIntoLineNumber);
+			changeTo = changeFrom > changeTo ? joinedIntoViewLineNumber : changeTo;
+			changeFrom = Math.min(changeFrom, joinedIntoViewLineNumber);
 		}
 		const viewLinesChangedEvent = (changeFrom <= changeTo ? new viewEvents.ViewLinesChangedEvent(changeFrom, changeTo - changeFrom + 1) : null);
 		const viewLinesInsertedEvent = (insertFrom <= insertTo ? new viewEvents.ViewLinesInsertedEvent(insertFrom, insertTo) : null);
@@ -610,7 +667,7 @@ export class ViewModelLinesFromProjectedModel implements IViewModelLines {
 
 	private getMaxColumnOfViewLine(viewLineInfo: ViewLineInfo): number {
 		const join = this.getJoinOfViewLine(viewLineInfo);
-		return this.getBaseMaxColumnOfViewLine(viewLineInfo) + (join ? this.getJoinedText(join).length : 0);
+		return this.getBaseMaxColumnOfViewLine(viewLineInfo) + (join ? join.joinedToColumn - join.fromColumn : 0);
 	}
 
 	private getModelStartPositionOfViewLine(viewLineInfo: ViewLineInfo): Position {
@@ -630,7 +687,7 @@ export class ViewModelLinesFromProjectedModel implements IViewModelLines {
 	private getModelEndPositionOfViewLine(viewLineInfo: ViewLineInfo): Position {
 		const join = this.getJoinOfViewLine(viewLineInfo);
 		if (join) {
-			return new Position(join.joinedLineNumber, this.model.getLineMaxColumn(join.joinedLineNumber));
+			return new Position(join.joinedLineNumber, join.joinedToColumn);
 		}
 		const line = this.modelLineProjections[viewLineInfo.modelLineNumber - 1];
 		const maxViewColumn = line.getViewLineMaxColumn(
@@ -855,14 +912,16 @@ export class ViewModelLinesFromProjectedModel implements IViewModelLines {
 	public getViewLineContent(viewLineNumber: number): string {
 		const info = this.getViewLineInfo(viewLineNumber);
 		const join = this.getJoinOfViewLine(info);
-		const content = this.modelLineProjections[info.modelLineNumber - 1].getViewLineContent(this.model, info.modelLineNumber, info.modelLineWrappedLineIdx);
+		const cut = this.getCutOfViewLine(info);
+		let content = this.modelLineProjections[info.modelLineNumber - 1].getViewLineContent(this.model, info.modelLineNumber, info.modelLineWrappedLineIdx);
+		if (cut) {
+			content = content.substring(0, cut.fromColumn - 1) + content.substring(cut.toColumn - 1);
+		}
 		return join ? content + this.getJoinedText(join) : content;
 	}
 
 	public getViewLineLength(viewLineNumber: number): number {
-		const info = this.getViewLineInfo(viewLineNumber);
-		const join = this.getJoinOfViewLine(info);
-		return this.modelLineProjections[info.modelLineNumber - 1].getViewLineLength(this.model, info.modelLineNumber, info.modelLineWrappedLineIdx) + (join ? this.getJoinedText(join).length : 0);
+		return this.getMaxColumnOfViewLine(this.getViewLineInfo(viewLineNumber)) - 1;
 	}
 
 	public getViewLineMinColumn(viewLineNumber: number): number {
@@ -883,8 +942,7 @@ export class ViewModelLinesFromProjectedModel implements IViewModelLines {
 		const info = this.getViewLineInfo(viewLineNumber);
 		const baseViewLineNumber = this.projectedModelLineLineCounts.getPrefixSum(info.modelLineNumber - 1) + 1;
 		const data = this.modelLineProjections[info.modelLineNumber - 1].getViewLineData(this.model, info.modelLineNumber, info.modelLineWrappedLineIdx, baseViewLineNumber);
-		const join = this.getJoinOfViewLine(info);
-		return join ? this.withJoinedLine(data, join) : data;
+		return this.withJoins(data, info);
 	}
 
 	public getViewLinesData(viewStartLineNumber: number, viewEndLineNumber: number, needed: boolean[]): ViewLineData[] {
@@ -914,10 +972,9 @@ export class ViewModelLinesFromProjectedModel implements IViewModelLines {
 			const baseViewLineNumber = this.projectedModelLineLineCounts.getPrefixSum(modelLineIndex) + 1;
 			line.getViewLinesData(this.model, modelLineIndex + 1, fromViewLineIndex, remainingViewLineCount, baseViewLineNumber, viewLineNumber - viewStartLineNumber, needed, result);
 			const lastViewLineIndex = fromViewLineIndex + remainingViewLineCount - 1;
-			const join = this.getJoinOfViewLine(new ViewLineInfo(modelLineIndex + 1, lastViewLineIndex));
 			const lastResultIndex = viewLineNumber - viewStartLineNumber + remainingViewLineCount - 1;
-			if (join && result[lastResultIndex]) {
-				result[lastResultIndex] = this.withJoinedLine(result[lastResultIndex], join);
+			if (this.joinedRangeDecorationIds.length && result[lastResultIndex]) {
+				result[lastResultIndex] = this.withJoins(result[lastResultIndex], new ViewLineInfo(modelLineIndex + 1, lastViewLineIndex));
 			}
 
 			viewLineNumber += remainingViewLineCount;
@@ -941,7 +998,8 @@ export class ViewModelLinesFromProjectedModel implements IViewModelLines {
 
 		const minColumn = line.getViewLineMinColumn(this.model, lineIndex + 1, remainder);
 		const maxColumn = line.getViewLineMaxColumn(this.model, lineIndex + 1, remainder);
-		if (this.getJoinOfViewLine(new ViewLineInfo(lineIndex + 1, remainder))) {
+		const info = new ViewLineInfo(lineIndex + 1, remainder);
+		if (this.getJoinOfViewLine(info) || this.getCutOfViewLine(info)) {
 			const computed = this.convertViewPositionToModelPosition(viewLineNumber, viewColumn);
 			return computed.equals(expectedModelPosition) ? new Position(viewLineNumber, viewColumn) : this.convertModelPositionToViewPosition(expectedModelPosition.lineNumber, expectedModelPosition.column);
 		}
@@ -973,7 +1031,11 @@ export class ViewModelLinesFromProjectedModel implements IViewModelLines {
 		const join = this.getJoinOfViewLine(info);
 		const baseMaxColumn = join ? this.getBaseMaxColumnOfViewLine(info) : 0;
 		if (join && viewColumn >= baseMaxColumn) {
-			return this.model.validatePosition(new Position(join.joinedLineNumber, join.fromColumn + viewColumn - baseMaxColumn));
+			return this.model.validatePosition(new Position(join.joinedLineNumber, Math.min(join.joinedToColumn, join.fromColumn + viewColumn - baseMaxColumn)));
+		}
+		const cut = this.getCutOfViewLine(info);
+		if (cut && viewColumn >= cut.fromColumn) {
+			viewColumn += cut.toColumn - cut.fromColumn;
 		}
 
 		const inputColumn = this.modelLineProjections[info.modelLineNumber - 1].getModelColumnOfViewPosition(info.modelLineWrappedLineIdx, viewColumn);
@@ -993,13 +1055,17 @@ export class ViewModelLinesFromProjectedModel implements IViewModelLines {
 		const inputLineNumber = validPosition.lineNumber;
 		const inputColumn = validPosition.column;
 
-		const joinedIntoLineNumber = this.joinedRangeDecorationIds.length && !this.modelLineProjections[inputLineNumber - 1].isVisible() ? this.getJoins().byJoinedLine.get(inputLineNumber) : undefined;
-		if (joinedIntoLineNumber !== undefined) {
-			const join = this.getJoins().byStartLine.get(joinedIntoLineNumber)!;
+		const joinedIntoLineNumber = this.joinedRangeDecorationIds.length ? this.getJoins().byJoinedLine.get(inputLineNumber) : undefined;
+		const joinedInto = joinedIntoLineNumber !== undefined ? this.getJoins().byStartLine.get(joinedIntoLineNumber)! : undefined;
+		const cut = joinedInto?.isCut ? joinedInto : undefined;
+		// The start of a line's own row comes before its cut text
+		const isCutStart = !!cut && belowHiddenRanges && inputColumn === cut.fromColumn;
+		if (joinedIntoLineNumber !== undefined && !isCutStart && (!cut || (inputColumn >= cut.fromColumn && inputColumn < cut.toColumn))) {
+			const join = joinedInto!;
 			const projection = this.modelLineProjections[joinedIntoLineNumber - 1];
 			const info = new ViewLineInfo(joinedIntoLineNumber, projection.getViewLineCount() - 1);
 			const viewLineNumber = this.projectedModelLineLineCounts.getPrefixSum(joinedIntoLineNumber - 1) + projection.getViewLineCount();
-			return new Position(viewLineNumber, this.getBaseMaxColumnOfViewLine(info) + Math.max(0, inputColumn - join.fromColumn));
+			return new Position(viewLineNumber, this.getBaseMaxColumnOfViewLine(info) + Math.max(0, Math.min(inputColumn, join.joinedToColumn) - join.fromColumn));
 		}
 
 		let lineIndex = inputLineNumber - 1, lineIndexChanged = false;
@@ -1032,6 +1098,9 @@ export class ViewModelLinesFromProjectedModel implements IViewModelLines {
 			}
 		} else {
 			r = this.modelLineProjections[inputLineNumber - 1].getViewPositionOfModelPosition(deltaLineNumber, inputColumn, affinity);
+			if (cut && inputColumn >= cut.toColumn) {
+				r = new Position(r.lineNumber, r.column - (cut.toColumn - cut.fromColumn));
+			}
 		}
 
 		// console.log('in -> out ' + inputLineNumber + ',' + inputColumn + ' ===> ' + r.lineNumber + ',' + r);
@@ -1053,6 +1122,11 @@ export class ViewModelLinesFromProjectedModel implements IViewModelLines {
 	}
 
 	public getViewLineNumberOfModelPosition(modelLineNumber: number, modelColumn: number): number {
+		const joinedIntoLineNumber = this.joinedRangeDecorationIds.length ? this.getJoins().byJoinedLine.get(modelLineNumber) : undefined;
+		const cut = joinedIntoLineNumber !== undefined ? this.getJoins().byStartLine.get(joinedIntoLineNumber) : undefined;
+		if (cut?.isCut && modelColumn > cut.fromColumn && modelColumn < cut.toColumn) {
+			return this.projectedModelLineLineCounts.getPrefixSum(joinedIntoLineNumber! - 1) + this.modelLineProjections[joinedIntoLineNumber! - 1].getViewLineCount();
+		}
 		let lineIndex = modelLineNumber - 1;
 		if (this.modelLineProjections[lineIndex].isVisible()) {
 			// this model line is visible
@@ -1163,12 +1237,19 @@ export class ViewModelLinesFromProjectedModel implements IViewModelLines {
 		if (this.getJoinOfViewLine(info) && position.column >= this.getBaseMaxColumnOfViewLine(info)) {
 			return null;
 		}
-		return this.modelLineProjections[info.modelLineNumber - 1].getInjectedTextAt(info.modelLineWrappedLineIdx, position.column);
+		const cut = this.getCutOfViewLine(info);
+		const column = cut && position.column >= cut.fromColumn ? position.column + cut.toColumn - cut.fromColumn : position.column;
+		return this.modelLineProjections[info.modelLineNumber - 1].getInjectedTextAt(info.modelLineWrappedLineIdx, column);
 	}
 
 	normalizePosition(position: Position, affinity: PositionAffinity): Position {
 		const info = this.getViewLineInfo(position.lineNumber);
-		const normalized = this.modelLineProjections[info.modelLineNumber - 1].normalizePosition(info.modelLineWrappedLineIdx, position, affinity);
+		const cut = this.getCutOfViewLine(info);
+		const cutLength = cut ? cut.toColumn - cut.fromColumn : 0;
+		const toBase = (column: number) => cut && column >= cut.fromColumn ? column + cutLength : column;
+		const fromBase = (column: number) => !cut || column < cut.fromColumn ? column : Math.max(cut.fromColumn, column - cutLength);
+		const baseNormalized = this.modelLineProjections[info.modelLineNumber - 1].normalizePosition(info.modelLineWrappedLineIdx, new Position(position.lineNumber, toBase(position.column)), affinity);
+		const normalized = new Position(baseNormalized.lineNumber, fromBase(baseNormalized.column));
 		if (this.getJoinOfViewLine(info)) {
 			// The end of the line's own text and the start of the joined text are different model positions
 			const baseMaxColumn = this.getBaseMaxColumnOfViewLine(info);
@@ -1227,9 +1308,21 @@ function normalizeLineRanges(ranges: Range[]): Range[] {
 	return result;
 }
 
+const JOINED_RANGE_OPTIONS = ModelDecorationOptions.register({ description: 'joined-range', stickiness: TrackedRangeStickiness.NeverGrowsWhenTypingAtEdges });
+const JOINED_LINE_END_OPTIONS = ModelDecorationOptions.register({ description: 'joined-line-end', stickiness: TrackedRangeStickiness.GrowsOnlyWhenTypingAfter });
+
 interface LineJoin {
 	readonly joinedLineNumber: number;
 	readonly fromColumn: number;
+	readonly toColumn: number;
+	/**
+	 * End of the text shown on the visible line; a cut's trailing whitespace is left out.
+	 */
+	readonly joinedToColumn: number;
+	/**
+	 * Whether the joined line stays visible, without the joined text.
+	 */
+	readonly isCut: boolean;
 }
 
 /**

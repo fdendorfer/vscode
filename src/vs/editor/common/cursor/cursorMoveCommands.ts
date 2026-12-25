@@ -66,9 +66,16 @@ export class CursorMoveCommands {
 
 		if (!isFirstLineOfWrappedLine && !isBeginningOfViewLine) {
 			return this._moveToLineStartByView(viewModel, cursor, inSelectionMode);
-		} else {
-			return this._moveToLineStartByModel(viewModel, cursor, inSelectionMode);
 		}
+		const byModel = this._moveToLineStartByModel(viewModel, cursor, inSelectionMode);
+		// The start of a line whose leading text is shown on the row above stays on the cursor's row
+		const converter = viewModel.coordinatesConverter;
+		const modelLineNumber = cursor.modelState.position.lineNumber;
+		if (byModel.modelState && converter.getViewLineNumberOfModelPosition(modelLineNumber, 1) === currentViewStatelineNumber
+			&& converter.convertModelPositionToViewPosition(byModel.modelState.position).lineNumber !== currentViewStatelineNumber) {
+			return this._moveToLineStartByView(viewModel, cursor, inSelectionMode);
+		}
+		return byModel;
 	}
 
 	private static _moveToLineStartByView(viewModel: IViewModel, cursor: CursorState, inSelectionMode: boolean): PartialCursorState {

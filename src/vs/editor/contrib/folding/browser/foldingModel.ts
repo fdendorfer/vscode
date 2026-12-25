@@ -12,8 +12,7 @@ import { IDisposable } from '../../../../base/common/lifecycle.js';
 import { IRange, Range } from '../../../common/core/range.js';
 
 export interface IDecorationProvider {
-	getDecorationOption(isCollapsed: boolean, isHidden: boolean, isManual: boolean, inlinePlaceholder?: InlinePlaceholder): IModelDecorationOptions;
-	getHiddenClosingPrefixOption?(): IModelDecorationOptions;
+	getDecorationOption(isCollapsed: boolean, isHidden: boolean, isManual: boolean, hasInlinePlaceholder?: boolean): IModelDecorationOptions;
 	changeDecorations<T>(callback: (changeAccessor: IModelDecorationsChangeAccessor) => T): T | null;
 	removeDecorations(decorationIds: string[]): void;
 }
@@ -81,14 +80,6 @@ export function getInlineClosingLine(textModel: ITextModel, regions: FoldingRegi
 	return nextLineText !== undefined ? { lineNumber: nextLineNumber, text: nextLineText } : undefined;
 }
 
-/**
- * A placeholder drawn as text at the end of a collapsed fold's first line, followed by the fold's
- * closing line, or by a copy of the closing bracket that starts the next line.
- */
-export interface InlinePlaceholder {
-	readonly closingTextCopy?: string;
-}
-
 export interface SharedClosingPrefix {
 	readonly lineNumber: number;
 	readonly startColumn: number;
@@ -128,12 +119,6 @@ export function getSharedClosingPrefix(textModel: ITextModel, regions: FoldingRe
 	return { lineNumber, startColumn, endColumn: startColumn + groups.closer.length + groups.space.length, text: groups.closer };
 }
 
-interface HiddenClosingPrefix {
-	readonly decorationId: string;
-	readonly regionDecorationId: string;
-	readonly text: string;
-}
-
 export interface FoldingModelChangeEvent {
 	model: FoldingModel;
 	collapseStateChanged?: FoldingRegion[];
@@ -154,7 +139,6 @@ export class FoldingModel implements IDisposable {
 	private _regions: FoldingRegions;
 	private _editorDecorationIds: string[];
 	private _showClosingLineInline = false;
-	private _hiddenClosingPrefixes: HiddenClosingPrefix[] = [];
 
 	private readonly _updateEventEmitter = new Emitter<FoldingModelChangeEvent>();
 	public readonly onDidChange: Event<FoldingModelChangeEvent> = this._updateEventEmitter.event;
@@ -177,86 +161,31 @@ export class FoldingModel implements IDisposable {
 	private getCollapsedDecorationOption(regions: FoldingRegions, index: number, isCollapsed: boolean, isHidden: boolean, isManual: boolean): IModelDecorationOptions {
 		const closingLine = isCollapsed && !isHidden ? this.getInlineClosingLine(regions, index) : undefined;
 		const sharedPrefix = isCollapsed && !isHidden && !closingLine && this._showClosingLineInline ? getSharedClosingPrefix(this._textModel, regions, index) : undefined;
-		const placeholder = closingLine ? {} : sharedPrefix ? { closingTextCopy: sharedPrefix.text } : undefined;
-		return this._decorationProvider.getDecorationOption(isCollapsed, isHidden, isManual, placeholder);
+		return this._decorationProvider.getDecorationOption(isCollapsed, isHidden, isManual, !!closingLine || !!sharedPrefix);
 	}
 
 	/**
-	 * Returns ranges from the end of each collapsed fold's first line to the start of its closing
-	 * text, for folds whose closing line is shown on the first line.
+	 * Returns the closing text of each collapsed fold that is shown on the fold's first line: the rest
+	 * of its closing line, or the closing bracket at the start of the next line, as in `} else {`.
 	 */
 	public getJoinedRanges(): Range[] {
 		const result: Range[] = [];
 		let lastHiddenLine = -1;
 		for (let index = 0; this._showClosingLineInline && index < this._regions.length; index++) {
-			const startLineNumber = this._regions.getStartLineNumber(index);
 			const endLineNumber = this._regions.getEndLineNumber(index);
 			if (!this._regions.isCollapsed(index) || endLineNumber <= lastHiddenLine) {
 				continue;
 			}
 			const closingLine = this.getInlineClosingLine(this._regions, index);
 			lastHiddenLine = closingLine?.lineNumber ?? endLineNumber;
+			const sharedPrefix = closingLine ? undefined : getSharedClosingPrefix(this._textModel, this._regions, index);
 			if (closingLine) {
-				result.push(new Range(startLineNumber, this._textModel.getLineMaxColumn(startLineNumber), closingLine.lineNumber, this._textModel.getLineFirstNonWhitespaceColumn(closingLine.lineNumber)));
+				result.push(new Range(closingLine.lineNumber, this._textModel.getLineFirstNonWhitespaceColumn(closingLine.lineNumber), closingLine.lineNumber, this._textModel.getLineMaxColumn(closingLine.lineNumber)));
+			} else if (sharedPrefix) {
+				result.push(new Range(sharedPrefix.lineNumber, sharedPrefix.startColumn, sharedPrefix.lineNumber, sharedPrefix.endColumn));
 			}
 		}
 		return result;
-	}
-
-	private updateHiddenClosingPrefixes(): void {
-		const option = this._showClosingLineInline ? this._decorationProvider.getHiddenClosingPrefixOption?.() : undefined;
-		const newDecorations: IModelDeltaDecoration[] = [];
-		const prefixes: Omit<HiddenClosingPrefix, 'decorationId'>[] = [];
-		let lastHiddenLine = -1;
-		for (let index = 0; option && index < this._regions.length; index++) {
-			const endLineNumber = this._regions.getEndLineNumber(index);
-			if (!this._regions.isCollapsed(index) || endLineNumber <= lastHiddenLine) {
-				continue;
-			}
-			const closingLine = this.getInlineClosingLine(this._regions, index);
-			lastHiddenLine = closingLine?.lineNumber ?? endLineNumber;
-			const prefix = closingLine ? undefined : getSharedClosingPrefix(this._textModel, this._regions, index);
-			if (prefix) {
-				const range = new Range(prefix.lineNumber, prefix.startColumn, prefix.lineNumber, prefix.endColumn);
-				newDecorations.push({ range, options: option });
-				prefixes.push({ regionDecorationId: this._editorDecorationIds[index], text: this._textModel.getValueInRange(range) });
-			}
-		}
-		const oldIds = this._hiddenClosingPrefixes.map(prefix => prefix.decorationId);
-		if (oldIds.length || newDecorations.length) {
-			const ids = this._decorationProvider.changeDecorations(accessor => accessor.deltaDecorations(oldIds, newDecorations)) ?? [];
-			this._hiddenClosingPrefixes = prefixes.map((prefix, i) => ({ ...prefix, decorationId: ids[i] }));
-		}
-	}
-
-	/**
-	 * Returns the hidden closing bracket at the start of the given line, as in `} else {`, and the
-	 * start line of the collapsed fold that draws it.
-	 */
-	public getHiddenClosingPrefix(lineNumber: number): { range: Range; foldStartLineNumber: number } | undefined {
-		for (const prefix of this._hiddenClosingPrefixes) {
-			const range = this._textModel.getDecorationRange(prefix.decorationId);
-			if (range?.startLineNumber === lineNumber) {
-				const foldRange = this._textModel.getDecorationRange(prefix.regionDecorationId);
-				return foldRange ? { range, foldStartLineNumber: foldRange.startLineNumber } : undefined;
-			}
-		}
-		return undefined;
-	}
-
-	/**
-	 * Expands the folds whose hidden closing bracket was edited, so that the edit becomes visible.
-	 */
-	public expandFoldsWithEditedClosingPrefix(): void {
-		const regions: FoldingRegion[] = [];
-		for (const prefix of this._hiddenClosingPrefixes) {
-			const range = this._textModel.getDecorationRange(prefix.decorationId);
-			const index = this._editorDecorationIds.indexOf(prefix.regionDecorationId);
-			if ((!range || this._textModel.getValueInRange(range) !== prefix.text) && index !== -1 && this._regions.isCollapsed(index)) {
-				regions.push(this._regions.toRegion(index));
-			}
-		}
-		this.toggleCollapseState(regions);
 	}
 
 	/**
@@ -338,7 +267,6 @@ export class FoldingModel implements IDisposable {
 			}
 			updateDecorationsUntil(this._regions.length);
 		});
-		this.updateHiddenClosingPrefixes();
 		this._updateEventEmitter.fire({ model: this, collapseStateChanged: toggledRegions });
 	}
 
@@ -404,7 +332,6 @@ export class FoldingModel implements IDisposable {
 		}
 		this._decorationProvider.changeDecorations(accessor => this._editorDecorationIds = accessor.deltaDecorations(this._editorDecorationIds, newEditorDecorations));
 		this._regions = newRegions;
-		this.updateHiddenClosingPrefixes();
 		this._updateEventEmitter.fire({ model: this });
 	}
 
@@ -495,7 +422,6 @@ export class FoldingModel implements IDisposable {
 
 	public dispose() {
 		this._decorationProvider.removeDecorations(this._editorDecorationIds);
-		this._decorationProvider.removeDecorations(this._hiddenClosingPrefixes.map(prefix => prefix.decorationId));
 		this._updateEventEmitter.dispose();
 	}
 

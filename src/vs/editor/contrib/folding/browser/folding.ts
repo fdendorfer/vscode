@@ -15,7 +15,7 @@ import { StableEditorScrollState } from '../../../browser/stableEditorScroll.js'
 import { ICodeEditor, IEditorMouseEvent, MouseTargetType } from '../../../browser/editorBrowser.js';
 import { EditorAction, EditorContributionInstantiation, registerEditorAction, registerEditorContribution, registerInstantiatedEditorAction, ServicesAccessor } from '../../../browser/editorExtensions.js';
 import { ConfigurationChangedEvent, EditorOption } from '../../../common/config/editorOptions.js';
-import { IPosition, Position } from '../../../common/core/position.js';
+import { IPosition } from '../../../common/core/position.js';
 import { IRange } from '../../../common/core/range.js';
 import { Selection } from '../../../common/core/selection.js';
 import { IEditorContribution, ScrollType } from '../../../common/editorCommon.js';
@@ -30,7 +30,7 @@ import { IndentRangeProvider } from './indentRangeProvider.js';
 import * as nls from '../../../../nls.js';
 import { IContextKey, IContextKeyService, RawContextKey } from '../../../../platform/contextkey/common/contextkey.js';
 import { KeybindingWeight } from '../../../../platform/keybinding/common/keybindingsRegistry.js';
-import { FoldingDecorationProvider, INLINE_CLOSING_TEXT_CLASS_NAME, INLINE_PLACEHOLDER_CLASS_NAME } from './foldingDecorations.js';
+import { FoldingDecorationProvider, INLINE_PLACEHOLDER_CLASS_NAME } from './foldingDecorations.js';
 import { FoldingRegion, FoldingRegions, FoldRange, FoldSource } from './foldingRanges.js';
 import { SyntaxRangeProvider } from './syntaxRangeProvider.js';
 import { INotificationService } from '../../../../platform/notification/common/notification.js';
@@ -107,7 +107,6 @@ export class FoldingController extends Disposable implements IEditorContribution
 
 	private foldingEnabled: IContextKey<boolean>;
 	private cursorChangedScheduler: RunOnceScheduler | null;
-	private previousSelections: Selection[] | null = null;
 
 	private readonly localToDispose = this._register(new DisposableStore());
 	private mouseDownInfo: { lineNumber: number; iconClicked: boolean } | null;
@@ -245,6 +244,7 @@ export class FoldingController extends Disposable implements IEditorContribution
 		this.hiddenRangeModel = new HiddenRangeModel(this.foldingModel);
 		this.localToDispose.add(this.hiddenRangeModel);
 		this.localToDispose.add(this.hiddenRangeModel.onDidChange(hr => this.onHiddenRangesChanges(hr)));
+		this.localToDispose.add(this.foldingModel.onDidChange(() => this.editor.setJoinedRanges(this.foldingModel?.getJoinedRanges() ?? [])));
 
 		this.updateScheduler = new Delayer<FoldingModel>(this.updateDebounceInfo.get(model));
 		this.localToDispose.add(this.updateScheduler);
@@ -303,9 +303,6 @@ export class FoldingController extends Disposable implements IEditorContribution
 
 	private onDidChangeModelContent(e: IModelContentChangedEvent) {
 		this.hiddenRangeModel?.notifyChangeModelContent(e);
-		if (e.changes.every(change => change.range.startLineNumber === change.range.endLineNumber && !/[\r\n]/.test(change.text))) {
-			this.foldingModel?.expandFoldsWithEditedClosingPrefix();
-		}
 		this.triggerFoldingModelChanged();
 	}
 
@@ -372,46 +369,7 @@ export class FoldingController extends Disposable implements IEditorContribution
 
 	private onCursorPositionChanged() {
 		if (this.hiddenRangeModel && this.hiddenRangeModel.hasRanges()) {
-			this.moveCursorsOutOfHiddenClosingPrefixes();
 			this.cursorChangedScheduler!.schedule();
-		}
-		this.previousSelections = this.editor.getSelections();
-	}
-
-	/**
-	 * A cursor on the hidden closing bracket at the start of a line, as in `} else {`, is moved out of
-	 * it, so that typing does not go into the collapsed fold above.
-	 */
-	private moveCursorsOutOfHiddenClosingPrefixes(): void {
-		const foldingModel = this.foldingModel;
-		const model = this.editor.getModel();
-		const selections = this.editor.getSelections();
-		if (!foldingModel || !model || !selections) {
-			return;
-		}
-		const outOfHiddenClosingPrefix = (position: Position, previous: Position | undefined): Position => {
-			const prefix = foldingModel.getHiddenClosingPrefix(position.lineNumber);
-			if (!prefix || position.column >= prefix.range.endColumn) {
-				return position;
-			}
-			const isMovingLeft = previous?.lineNumber === position.lineNumber && previous.column >= prefix.range.endColumn && position.column > prefix.range.startColumn;
-			return isMovingLeft
-				? new Position(prefix.foldStartLineNumber, model.getLineMaxColumn(prefix.foldStartLineNumber))
-				: new Position(position.lineNumber, prefix.range.endColumn);
-		};
-		let hasChanges = false;
-		const newSelections = selections.map((selection, i) => {
-			const previous = this.previousSelections?.[i]?.getPosition();
-			const position = outOfHiddenClosingPrefix(selection.getPosition(), previous);
-			const anchor = selection.isEmpty() ? position : selection.getSelectionStart();
-			if (anchor.equals(selection.getSelectionStart()) && position.equals(selection.getPosition())) {
-				return selection;
-			}
-			hasChanges = true;
-			return Selection.fromPositions(anchor, position);
-		});
-		if (hasChanges) {
-			this.editor.setSelections(newSelections);
 		}
 	}
 
@@ -1380,5 +1338,5 @@ CommandsRegistry.registerCommand('_executeFoldingRangeProvider', async function 
 });
 
 function isInlineClosingTextTarget(e: IEditorMouseEvent): boolean {
-	return !!e.target.element?.closest(`.${INLINE_CLOSING_TEXT_CLASS_NAME}, .${INLINE_PLACEHOLDER_CLASS_NAME}`);
+	return !!e.target.element?.closest(`.${INLINE_PLACEHOLDER_CLASS_NAME}`);
 }

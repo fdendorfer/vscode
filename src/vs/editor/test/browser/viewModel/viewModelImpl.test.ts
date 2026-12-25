@@ -150,19 +150,24 @@ suite('ViewModel', () => {
 		});
 	});
 
-	test('joined range shows the hidden line\'s text at the end of the visible line', () => {
-		testViewModel(['function a() {', '\treturn 1;', '}', 'a();'], {}, (viewModel, model) => {
-			viewModel.setHiddenAreas([new Range(2, 1, 3, 1)]);
-			viewModel.setJoinedRanges([new Range(1, 15, 3, 1)]);
+	test('joined ranges show text of a later line at the end of the visible line above', () => {
+		testViewModel(['function a() {', '\treturn 1;', '}', 'if (a) {', '\tx;', '} else {', '\ty;', '}'], {}, (viewModel, model) => {
+			viewModel.setHiddenAreas([new Range(2, 1, 3, 1), new Range(5, 1, 5, 1), new Range(7, 1, 8, 1)]);
+			viewModel.setJoinedRanges([new Range(3, 1, 3, 2), new Range(6, 1, 6, 3), new Range(8, 1, 8, 2)]);
 			const converter = viewModel.coordinatesConverter;
-			const before = {
-				content: viewModel.getLineContent(1),
-				toModel: [14, 15, 16].map(column => converter.convertViewPositionToModelPosition(new Position(1, column)).toString()),
-				toView: converter.convertModelPositionToViewPosition(new Position(3, 2)).toString(),
-			};
+			const snapshot = () => ({
+				rows: Array.from({ length: viewModel.getLineCount() }, (_, i) => viewModel.getLineContent(i + 1)),
+				toModel: [[1, 15], [2, 9], [2, 10], [3, 1]].map(([lineNumber, column]) => converter.convertViewPositionToModelPosition(new Position(lineNumber, column)).toString()),
+				toView: [[3, 1], [6, 1], [6, 2], [6, 3]].map(([lineNumber, column]) => converter.convertModelPositionToViewPosition(new Position(lineNumber, column)).toString()),
+			});
+			const before = snapshot();
 			model.applyEdits([{ range: new Range(3, 2, 3, 2), text: ';' }]);
 			assert.deepStrictEqual({ before, after: viewModel.getLineContent(1) }, {
-				before: { content: 'function a() {}', toModel: ['(1,14)', '(3,1)', '(3,2)'], toView: '(1,16)' },
+				before: {
+					rows: ['function a() {}', 'if (a) {}', 'else {}'],
+					toModel: ['(3,1)', '(6,1)', '(6,2)', '(6,3)'],
+					toView: ['(1,15)', '(2,9)', '(2,10)', '(3,1)'],
+				},
 				after: 'function a() {};',
 			});
 		});

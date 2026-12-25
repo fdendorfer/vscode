@@ -7,7 +7,7 @@ import { Codicon } from '../../../../base/common/codicons.js';
 import { ICodeEditor } from '../../../browser/editorBrowser.js';
 import { IModelDecorationOptions, IModelDecorationsChangeAccessor, InjectedTextCursorStops, MinimapPosition, TrackedRangeStickiness } from '../../../common/model.js';
 import { ModelDecorationOptions } from '../../../common/model/textModel.js';
-import { IDecorationProvider, InlinePlaceholder } from './foldingModel.js';
+import { IDecorationProvider } from './foldingModel.js';
 import { localize } from '../../../../nls.js';
 import { editorSelectionBackground, registerColor, transparent } from '../../../../platform/theme/common/colorRegistry.js';
 import { registerIcon } from '../../../../platform/theme/common/iconRegistry.js';
@@ -23,7 +23,6 @@ export const foldingManualExpandedIcon = registerIcon('folding-manual-expanded',
 
 const foldedBackgroundMinimap = { color: themeColorFromId(foldBackground), position: MinimapPosition.Inline };
 
-export const INLINE_CLOSING_TEXT_CLASS_NAME = 'inline-folded-closing-text';
 export const INLINE_PLACEHOLDER_CLASS_NAME = 'inline-folded-placeholder';
 
 const collapsed = localize('linesCollapsed', "Click to expand the range.");
@@ -135,13 +134,6 @@ export class FoldingDecorationProvider implements IDecorationProvider {
 		isWholeLine: true
 	});
 
-	private static readonly HIDDEN_CLOSING_PREFIX_DECORATION = ModelDecorationOptions.register({
-		description: 'folding-hidden-closing-prefix',
-		stickiness: TrackedRangeStickiness.NeverGrowsWhenTypingAtEdges,
-		inlineClassName: 'inline-folded-hidden-closing-prefix',
-		inlineClassNameAffectsLetterSpacing: true,
-	});
-
 	private static readonly HIDDEN_RANGE_DECORATION = ModelDecorationOptions.register({
 		description: 'folding-hidden-range-decoration',
 		stickiness: TrackedRangeStickiness.NeverGrowsWhenTypingAtEdges
@@ -151,42 +143,30 @@ export class FoldingDecorationProvider implements IDecorationProvider {
 
 	public showFoldingHighlights: boolean = true;
 
-	private readonly inlineClosingTextOptions = new Map<IModelDecorationOptions, Map<string, ModelDecorationOptions>>();
+	private readonly inlinePlaceholderOptions = new Map<IModelDecorationOptions, ModelDecorationOptions>();
 
 	constructor(private readonly editor: ICodeEditor) {
 	}
 
-	getDecorationOption(isCollapsed: boolean, isHidden: boolean, isManual: boolean, inlinePlaceholder?: InlinePlaceholder): IModelDecorationOptions {
+	getDecorationOption(isCollapsed: boolean, isHidden: boolean, isManual: boolean, hasInlinePlaceholder = false): IModelDecorationOptions {
 		const options = this.getBaseDecorationOption(isCollapsed, isHidden, isManual);
-		return inlinePlaceholder ? this.withInlinePlaceholder(options, inlinePlaceholder.closingTextCopy) : options;
+		return hasInlinePlaceholder ? this.withInlinePlaceholder(options) : options;
 	}
 
-	getHiddenClosingPrefixOption(): IModelDecorationOptions {
-		return FoldingDecorationProvider.HIDDEN_CLOSING_PREFIX_DECORATION;
-	}
-
-	private withInlinePlaceholder(options: ModelDecorationOptions, closingTextCopy: string | undefined): ModelDecorationOptions {
+	private withInlinePlaceholder(options: ModelDecorationOptions): ModelDecorationOptions {
 		const raw = FoldingDecorationProvider.collapsedRawOptions.get(options);
 		if (!raw) {
 			return options;
 		}
-		let byText = this.inlineClosingTextOptions.get(options);
-		if (!byText) {
-			byText = new Map();
-			this.inlineClosingTextOptions.set(options, byText);
-		}
-		const key = closingTextCopy ?? '';
-		let result = byText.get(key);
+		let result = this.inlinePlaceholderOptions.get(options);
 		if (!result) {
 			result = ModelDecorationOptions.createDynamic({
 				...raw,
-				description: raw.description + '-inline-closing-text',
+				description: raw.description + '-inline-placeholder',
 				afterContentClassName: undefined,
-				before: closingTextCopy
-					? { content: closingTextCopy, inlineClassName: INLINE_CLOSING_TEXT_CLASS_NAME, inlineClassNameAffectsLetterSpacing: true, cursorStops: InjectedTextCursorStops.Left }
-					: { content: '\u22EF', inlineClassName: INLINE_PLACEHOLDER_CLASS_NAME, inlineClassNameAffectsLetterSpacing: true, cursorStops: InjectedTextCursorStops.Both },
+				before: { content: '\u22EF', inlineClassName: INLINE_PLACEHOLDER_CLASS_NAME, inlineClassNameAffectsLetterSpacing: true, cursorStops: InjectedTextCursorStops.Both },
 			});
-			byText.set(key, result);
+			this.inlinePlaceholderOptions.set(options, result);
 		}
 		return result;
 	}
