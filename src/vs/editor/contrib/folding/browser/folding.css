@@ -73,3 +73,24 @@
 .monaco-editor.editor-view-gpu-folding-controls .margin-view-overlays .codicon-folding-manual-collapsed {
 	color: transparent !important;
 }
+
+.monaco-editor .inline-folded-closing-text {
+	cursor: pointer;
+}
+
+.monaco-editor .inline-folded-placeholder {
+	color: var(--vscode-editor-foldPlaceholderForeground);
+	margin: 0 0.2em;
+	cursor: pointer;
+}
+
+.monaco-editor .inline-folded-hidden-closing-prefix {
+	font-size: 0;
+}
+
+.monaco-editor .inline-folded-closing-text::before {
+	color: var(--vscode-editor-foldPlaceholderForeground);
+	margin: 0.1em 0.2em 0 0.2em;
+	content: "\22EF";
+	line-height: 1em;
+}

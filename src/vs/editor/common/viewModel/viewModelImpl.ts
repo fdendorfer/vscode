@@ -632,6 +632,23 @@ export class ViewModel extends Disposable implements IViewModel {
 		}
 	}
 
+	public setJoinedRanges(ranges: Range[]): void {
+		const stableViewport = this._captureStableViewport();
+		try {
+			const eventsCollector = this._eventDispatcher.beginEmitViewEvents();
+			if (this._lines.setJoinedRanges(ranges)) {
+				eventsCollector.emitViewEvent(new viewEvents.ViewFlushedEvent());
+				eventsCollector.emitViewEvent(new viewEvents.ViewLineMappingChangedEvent());
+				eventsCollector.emitViewEvent(new viewEvents.ViewDecorationsChangedEvent(null));
+				this._cursor.onLineMappingChanged(eventsCollector);
+				this._decorations.onLineMappingChanged();
+				stableViewport.recoverViewportStart(this.coordinatesConverter, this.viewLayout);
+			}
+		} finally {
+			this._eventDispatcher.endEmitViewEvents();
+		}
+	}
+
 	public getVisibleRangesPlusViewportAboveBelow(): Range[] {
 		const layoutInfo = this._configuration.options.get(EditorOption.layoutInfo);
 		const lineHeight = this._configuration.options.get(EditorOption.lineHeight);

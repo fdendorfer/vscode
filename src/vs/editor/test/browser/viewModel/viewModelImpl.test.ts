@@ -150,6 +150,24 @@ suite('ViewModel', () => {
 		});
 	});
 
+	test('joined range shows the hidden line\'s text at the end of the visible line', () => {
+		testViewModel(['function a() {', '\treturn 1;', '}', 'a();'], {}, (viewModel, model) => {
+			viewModel.setHiddenAreas([new Range(2, 1, 3, 1)]);
+			viewModel.setJoinedRanges([new Range(1, 15, 3, 1)]);
+			const converter = viewModel.coordinatesConverter;
+			const before = {
+				content: viewModel.getLineContent(1),
+				toModel: [14, 15, 16].map(column => converter.convertViewPositionToModelPosition(new Position(1, column)).toString()),
+				toView: converter.convertModelPositionToViewPosition(new Position(3, 2)).toString(),
+			};
+			model.applyEdits([{ range: new Range(3, 2, 3, 2), text: ';' }]);
+			assert.deepStrictEqual({ before, after: viewModel.getLineContent(1) }, {
+				before: { content: 'function a() {}', toModel: ['(1,14)', '(3,1)', '(3,2)'], toView: '(1,16)' },
+				after: 'function a() {};',
+			});
+		});
+	});
+
 	function assertGetPlainTextToCopy(text: string[], ranges: Range[], emptySelectionClipboard: boolean, expected: string | string[]): void {
 		testViewModel(text, {}, (viewModel, model) => {
 			const actual = viewModel.getPlainTextToCopy(ranges, emptySelectionClipboard, false);

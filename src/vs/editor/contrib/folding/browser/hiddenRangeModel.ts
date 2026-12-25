@@ -57,11 +57,11 @@ export class HiddenRangeModel implements IDisposable {
 			}
 
 			const startLineNumber = ranges.getStartLineNumber(i) + 1; // the first line is not hidden
-			const endLineNumber = ranges.getEndLineNumber(i);
-			if (lastCollapsedStart <= startLineNumber && endLineNumber <= lastCollapsedEnd) {
+			if (lastCollapsedStart <= startLineNumber && ranges.getEndLineNumber(i) <= lastCollapsedEnd) {
 				// ignore ranges contained in collapsed regions
 				continue;
 			}
+			const endLineNumber = this._foldingModel.getInlineClosingLine(ranges, i)?.lineNumber ?? ranges.getEndLineNumber(i);
 
 			if (!updateHiddenAreas && k < this._hiddenRanges.length && this._hiddenRanges[k].startLineNumber === startLineNumber && this._hiddenRanges[k].endLineNumber === endLineNumber) {
 				// reuse the old ranges
@@ -109,12 +109,12 @@ export class HiddenRangeModel implements IDisposable {
 		};
 		for (let i = 0, len = selections.length; i < len; i++) {
 			let selection = selections[i];
-			const adjustedStartLine = adjustLine(selection.startLineNumber);
+			const adjustedStartLine = this._foldingModel.isInInlineClosingText(selection.startLineNumber, selection.startColumn) ? null : adjustLine(selection.startLineNumber);
 			if (adjustedStartLine) {
 				selection = selection.setStartPosition(adjustedStartLine, editorModel.getLineMaxColumn(adjustedStartLine));
 				hasChanges = true;
 			}
-			const adjustedEndLine = adjustLine(selection.endLineNumber);
+			const adjustedEndLine = this._foldingModel.isInInlineClosingText(selection.endLineNumber, selection.endColumn) ? null : adjustLine(selection.endLineNumber);
 			if (adjustedEndLine) {
 				selection = selection.setEndPosition(adjustedEndLine, editorModel.getLineMaxColumn(adjustedEndLine));
 				hasChanges = true;

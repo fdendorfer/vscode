@@ -730,6 +730,12 @@ export interface IEditorOptions {
 	 */
 	foldingMaximumRegions?: number;
 	/**
+	 * Controls how the line that closes a folded range is shown: on its own line, or after the
+	 * placeholder of the folded range when it only contains closing brackets or tags.
+	 * Defaults to 'show'.
+	 */
+	foldingClosingLine?: 'show' | 'inline';
+	/**
 	 * Controls whether the fold actions in the gutter stay always visible or hide unless the mouse is over the gutter.
 	 * Defaults to 'mouseover'.
 	 */
@@ -6084,6 +6090,7 @@ export const enum EditorOption {
 	foldingHighlight,
 	foldingImportsByDefault,
 	foldingMaximumRegions,
+	foldingClosingLine,
 	unfoldOnClickAfterEndOfLine,
 	fontFamily,
 	fontInfo,
@@ -6589,6 +6596,18 @@ export const EditorOptions = {
 		EditorOption.foldingMaximumRegions, 'foldingMaximumRegions',
 		5000, 10, 65000, // limit must be less than foldingRanges MAX_FOLDING_REGIONS
 		{ description: nls.localize('foldingMaximumRegions', "The maximum number of foldable regions. Increasing this value may result in the editor becoming less responsive when the current source has a large number of foldable regions.") }
+	)),
+	foldingClosingLine: register(new EditorStringEnumOption(
+		EditorOption.foldingClosingLine, 'foldingClosingLine',
+		'show' as 'show' | 'inline',
+		['show', 'inline'] as const,
+		{
+			enumDescriptions: [
+				nls.localize('foldingClosingLine.show', "Show the closing line of a folded range on its own line."),
+				nls.localize('foldingClosingLine.inline', "Show the closing line of a folded range after its placeholder when it only contains closing brackets or tags, and hide it with the range."),
+			],
+			description: nls.localize('foldingClosingLine', "Controls how the line that closes a folded range is shown.")
+		}
 	)),
 	unfoldOnClickAfterEndOfLine: register(new EditorBooleanOption(
 		EditorOption.unfoldOnClickAfterEndOfLine, 'unfoldOnClickAfterEndOfLine', false,
