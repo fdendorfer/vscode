@@ -381,6 +381,17 @@ suite('Editor Model - Model Decorations', () => {
 		thisModel.removeAllDecorationsWithOwnerId(1);
 		modelHasNoDecorations(thisModel);
 	});
+
+	test('decoration keeps its range when an option change moves it to another tree', () => {
+		const lineCount = 100;
+		const model = createTextModel(Array.from({ length: lineCount }, (_, i) => `line ${i + 1}`).join('\n'));
+		const ids = model.deltaDecorations([], Array.from({ length: lineCount }, (_, i) => ({ range: new Range(i + 1, 1, i + 1, 5), options: { description: 'test' } })));
+		model.applyEdits([EditOperation.insert(new Position(lineCount / 2, 1), 'x\n')]);
+		model.changeDecorations(accessor => ids.forEach((id, i) => i % 7 === 0 && accessor.changeDecorationOptions(id, { description: 'test', after: { content: 'x' } })));
+		model.applyEdits([EditOperation.insert(new Position(1, 1), 'y\n')]);
+		assert.deepStrictEqual(ids.map(id => model.getDecorationRange(id)?.startLineNumber), Array.from({ length: lineCount }, (_, i) => i + 1 < lineCount / 2 ? i + 2 : i + 3));
+		model.dispose();
+	});
 });
 
 suite('Decorations and editing', () => {
