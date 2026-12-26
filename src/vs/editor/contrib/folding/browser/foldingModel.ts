@@ -10,12 +10,16 @@ import { hash } from '../../../../base/common/hash.js';
 import { SelectedLines } from './folding.js';
 import { IDisposable } from '../../../../base/common/lifecycle.js';
 import { IRange, Range } from '../../../common/core/range.js';
+import { CursorColumns } from '../../../common/core/cursorColumns.js';
 
 export interface IDecorationProvider {
 	getDecorationOption(isCollapsed: boolean, isHidden: boolean, isManual: boolean, hasInlinePlaceholder?: boolean): IModelDecorationOptions;
 	changeDecorations<T>(callback: (changeAccessor: IModelDecorationsChangeAccessor) => T): T | null;
 	removeDecorations(decorationIds: string[]): void;
 }
+
+// Columns reserved for the injected placeholder between a fold's first line and its closing text
+const INLINE_PLACEHOLDER_COLUMNS = 2;
 
 const closerOnlyLine = /^\s*(?:[\])}]+[;,]?|<\/[\w.:-]*>)\s*$/;
 const openerOf: Record<string, string> = { ')': '(', ']': '[', '}': '{' };
@@ -140,6 +144,7 @@ export class FoldingModel implements IDisposable {
 	private _regions: FoldingRegions;
 	private _editorDecorationIds: string[];
 	private _showClosingLineInline = false;
+	private _wrappingColumn = -1;
 
 	private readonly _updateEventEmitter = new Emitter<FoldingModelChangeEvent>();
 	public readonly onDidChange: Event<FoldingModelChangeEvent> = this._updateEventEmitter.event;
@@ -148,20 +153,50 @@ export class FoldingModel implements IDisposable {
 	public get textModel() { return this._textModel; }
 	public get decorationProvider() { return this._decorationProvider; }
 
-	public setShowClosingLineInline(showClosingLineInline: boolean): void {
-		if (this._showClosingLineInline !== showClosingLineInline) {
+	/**
+	 * Sets whether collapsed folds show their closing text on their first line.
+	 * @param wrappingColumn the column at which the editor wraps lines, or -1 if it does not wrap.
+	 * A fold whose first line would wrap with its closing text keeps the regular layout.
+	 */
+	public setShowClosingLineInline(showClosingLineInline: boolean, wrappingColumn = -1): void {
+		if (this._showClosingLineInline !== showClosingLineInline || this._wrappingColumn !== wrappingColumn) {
 			this._showClosingLineInline = showClosingLineInline;
+			this._wrappingColumn = wrappingColumn;
 			this.updatePost(this._regions);
 		}
 	}
 
 	public getInlineClosingLine(regions: FoldingRegions, index: number): InlineClosingLine | undefined {
-		return this._showClosingLineInline ? getInlineClosingLine(this._textModel, regions, index) : undefined;
+		if (!this._showClosingLineInline) {
+			return undefined;
+		}
+		const closingLine = getInlineClosingLine(this._textModel, regions, index);
+		return closingLine && this.fitsInOneRow(regions.getStartLineNumber(index), closingLine.text) ? closingLine : undefined;
+	}
+
+	private getSharedClosingPrefix(regions: FoldingRegions, index: number): SharedClosingPrefix | undefined {
+		if (!this._showClosingLineInline) {
+			return undefined;
+		}
+		const prefix = getSharedClosingPrefix(this._textModel, regions, index);
+		return prefix && this.fitsInOneRow(regions.getStartLineNumber(index), prefix.text) && this.fitsInOneRow(prefix.lineNumber) ? prefix : undefined;
+	}
+
+	/**
+	 * Whether a line, followed by the placeholder and the given closing text, fits in one row.
+	 */
+	private fitsInOneRow(lineNumber: number, closingText?: string): boolean {
+		if (this._wrappingColumn < 0) {
+			return true;
+		}
+		const content = this._textModel.getLineContent(lineNumber);
+		const width = CursorColumns.visibleColumnFromColumn(content, content.length + 1, this._textModel.getOptions().tabSize);
+		return width + (closingText !== undefined ? INLINE_PLACEHOLDER_COLUMNS + closingText.length : 0) <= this._wrappingColumn;
 	}
 
 	private getCollapsedDecorationOption(regions: FoldingRegions, index: number, isCollapsed: boolean, isHidden: boolean, isManual: boolean): IModelDecorationOptions {
 		const closingLine = isCollapsed && !isHidden ? this.getInlineClosingLine(regions, index) : undefined;
-		const sharedPrefix = isCollapsed && !isHidden && !closingLine && this._showClosingLineInline ? getSharedClosingPrefix(this._textModel, regions, index) : undefined;
+		const sharedPrefix = isCollapsed && !isHidden && !closingLine ? this.getSharedClosingPrefix(regions, index) : undefined;
 		return this._decorationProvider.getDecorationOption(isCollapsed, isHidden, isManual, !!closingLine || !!sharedPrefix);
 	}
 
@@ -179,7 +214,7 @@ export class FoldingModel implements IDisposable {
 			}
 			const closingLine = this.getInlineClosingLine(this._regions, index);
 			lastHiddenLine = closingLine?.lineNumber ?? endLineNumber;
-			const sharedPrefix = closingLine ? undefined : getSharedClosingPrefix(this._textModel, this._regions, index);
+			const sharedPrefix = closingLine ? undefined : this.getSharedClosingPrefix(this._regions, index);
 			if (closingLine) {
 				result.push(new Range(closingLine.lineNumber, this._textModel.getLineFirstNonWhitespaceColumn(closingLine.lineNumber), closingLine.lineNumber, this._textModel.getLineMaxColumn(closingLine.lineNumber)));
 			} else if (sharedPrefix) {

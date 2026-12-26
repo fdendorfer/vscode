@@ -175,8 +175,8 @@ export class FoldingController extends Disposable implements IEditorContribution
 			if (e.hasChanged(EditorOption.unfoldOnClickAfterEndOfLine)) {
 				this._unfoldOnClickAfterEndOfLine = this.editor.getOptions().get(EditorOption.unfoldOnClickAfterEndOfLine);
 			}
-			if (e.hasChanged(EditorOption.foldingClosingLine) || e.hasChanged(EditorOption.accessibilitySupport)) {
-				this.foldingModel?.setShowClosingLineInline(this.isClosingLineInline());
+			if (e.hasChanged(EditorOption.foldingClosingLine) || e.hasChanged(EditorOption.accessibilitySupport) || e.hasChanged(EditorOption.wrappingInfo)) {
+				this.foldingModel?.setShowClosingLineInline(this.isClosingLineInline(), this.editor.getOption(EditorOption.wrappingInfo).wrappingColumn);
 			}
 			if (e.hasChanged(EditorOption.foldingImportsByDefault)) {
 				this._foldingImportsByDefault = this.editor.getOptions().get(EditorOption.foldingImportsByDefault);
@@ -239,7 +239,7 @@ export class FoldingController extends Disposable implements IEditorContribution
 
 		this._currentModelHasFoldedImports = false;
 		this.foldingModel = new FoldingModel(model, this.foldingDecorationProvider);
-		this.foldingModel.setShowClosingLineInline(this.isClosingLineInline());
+		this.foldingModel.setShowClosingLineInline(this.isClosingLineInline(), this.editor.getOption(EditorOption.wrappingInfo).wrappingColumn);
 		this.localToDispose.add(this.foldingModel);
 
 		this.hiddenRangeModel = new HiddenRangeModel(this.foldingModel);
