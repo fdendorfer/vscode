@@ -205,7 +205,18 @@ export class FoldingModel implements IDisposable {
 	 * of its closing line, or the closing bracket at the start of the next line, as in `} else {`.
 	 */
 	public getJoinedRanges(): Range[] {
-		const result: Range[] = [];
+		return this.getJoins().map(join => join.range);
+	}
+
+	/**
+	 * Returns the closing brackets that collapsed folds take from the start of the next line, as in `} else {`.
+	 */
+	public getSharedClosingPrefixRanges(): Range[] {
+		return this.getJoins().filter(join => join.isSharedPrefix).map(join => join.range);
+	}
+
+	private getJoins(): { range: Range; isSharedPrefix: boolean }[] {
+		const result: { range: Range; isSharedPrefix: boolean }[] = [];
 		let lastHiddenLine = -1;
 		for (let index = 0; this._showClosingLineInline && index < this._regions.length; index++) {
 			const endLineNumber = this._regions.getEndLineNumber(index);
@@ -216,9 +227,9 @@ export class FoldingModel implements IDisposable {
 			lastHiddenLine = closingLine?.lineNumber ?? endLineNumber;
 			const sharedPrefix = closingLine ? undefined : this.getSharedClosingPrefix(this._regions, index);
 			if (closingLine) {
-				result.push(new Range(closingLine.lineNumber, this._textModel.getLineFirstNonWhitespaceColumn(closingLine.lineNumber), closingLine.lineNumber, this._textModel.getLineMaxColumn(closingLine.lineNumber)));
+				result.push({ range: new Range(closingLine.lineNumber, this._textModel.getLineFirstNonWhitespaceColumn(closingLine.lineNumber), closingLine.lineNumber, this._textModel.getLineMaxColumn(closingLine.lineNumber)), isSharedPrefix: false });
 			} else if (sharedPrefix) {
-				result.push(new Range(sharedPrefix.lineNumber, sharedPrefix.startColumn, sharedPrefix.lineNumber, sharedPrefix.endColumn));
+				result.push({ range: new Range(sharedPrefix.lineNumber, sharedPrefix.startColumn, sharedPrefix.lineNumber, sharedPrefix.endColumn), isSharedPrefix: true });
 			}
 		}
 		return result;
