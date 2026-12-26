@@ -73,3 +73,10 @@
 .monaco-editor.editor-view-gpu-folding-controls .margin-view-overlays .codicon-folding-manual-collapsed {
 	color: transparent !important;
 }
+
+.monaco-editor .inline-folded-placeholder {
+	color: var(--vscode-editor-foldPlaceholderForeground);
+	margin: 0 0.2em;
+	cursor: pointer;
+}
+

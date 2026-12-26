@@ -10,11 +10,118 @@ import { hash } from '../../../../base/common/hash.js';
 import { SelectedLines } from './folding.js';
 import { IDisposable } from '../../../../base/common/lifecycle.js';
 import { IRange, Range } from '../../../common/core/range.js';
+import { CursorColumns } from '../../../common/core/cursorColumns.js';
 
 export interface IDecorationProvider {
-	getDecorationOption(isCollapsed: boolean, isHidden: boolean, isManual: boolean): IModelDecorationOptions;
+	getDecorationOption(isCollapsed: boolean, isHidden: boolean, isManual: boolean, hasInlinePlaceholder?: boolean): IModelDecorationOptions;
 	changeDecorations<T>(callback: (changeAccessor: IModelDecorationsChangeAccessor) => T): T | null;
 	removeDecorations(decorationIds: string[]): void;
+}
+
+// Columns reserved for the injected placeholder between a fold's first line and its closing text
+const INLINE_PLACEHOLDER_COLUMNS = 2;
+
+const closerOnlyLine = /^\s*(?:[\])}]+[;,]?|<\/[\w.:-]*>)\s*$/;
+const openerOf: Record<string, string> = { ')': '(', ']': '[', '}': '{' };
+
+function endsWithOpenerOf(openingLine: string, closer: string): boolean {
+	const closingTag = /^<\/(?<name>[\w.:-]*)>/.exec(closer);
+	if (closingTag) {
+		return /<(?<name>[\w.:-]*)(?:\s[^<>]*)?>\s*$/.exec(openingLine)?.groups?.name === closingTag.groups?.name;
+	}
+	return openingLine.trimEnd().endsWith(openerOf[closer[0]]);
+}
+
+/**
+ * Returns the trimmed text of a fold's last line if it only closes the block opened on the fold's
+ * first line, so that it can be drawn after the collapsed placeholder.
+ */
+export function getInlineClosingText(textModel: ITextModel, startLineNumber: number, endLineNumber: number): string | undefined {
+	if (endLineNumber <= startLineNumber) {
+		return undefined;
+	}
+	const closingLine = textModel.getLineContent(endLineNumber);
+	if (!closerOnlyLine.test(closingLine)) {
+		return undefined;
+	}
+	const openingEndColumn = textModel.getLineLastNonWhitespaceColumn(startLineNumber);
+	if (openingEndColumn > 1) {
+		const pair = textModel.bracketPairs.matchBracket({ lineNumber: startLineNumber, column: openingEndColumn - 1 });
+		if (pair && pair[0].startLineNumber === startLineNumber && pair[1].startLineNumber !== startLineNumber) {
+			return pair[1].startLineNumber === endLineNumber ? closingLine.trim() : undefined;
+		}
+	}
+	const closer = closingLine.trim();
+	const sameIndent = textModel.getLineFirstNonWhitespaceColumn(startLineNumber) === textModel.getLineFirstNonWhitespaceColumn(endLineNumber);
+	return sameIndent && endsWithOpenerOf(textModel.getLineContent(startLineNumber), closer) ? closer : undefined;
+}
+
+export interface InlineClosingLine {
+	readonly lineNumber: number;
+	readonly text: string;
+}
+
+/**
+ * Finds the line that closes a fold: its last line, or the line after it for providers that end
+ * the fold one line early. That line is hidden with the fold and drawn after its placeholder.
+ */
+export function getInlineClosingLine(textModel: ITextModel, regions: FoldingRegions, index: number): InlineClosingLine | undefined {
+	const startLineNumber = regions.getStartLineNumber(index);
+	const endLineNumber = regions.getEndLineNumber(index);
+	const lastLineText = getInlineClosingText(textModel, startLineNumber, endLineNumber);
+	if (lastLineText !== undefined) {
+		return { lineNumber: endLineNumber, text: lastLineText };
+	}
+	const nextLineNumber = endLineNumber + 1;
+	if (nextLineNumber > textModel.getLineCount()) {
+		return undefined;
+	}
+	const innermost = regions.findRange(nextLineNumber);
+	if (innermost !== -1 && regions.getStartLineNumber(innermost) === nextLineNumber) {
+		return undefined;
+	}
+	const nextLineText = getInlineClosingText(textModel, startLineNumber, nextLineNumber);
+	return nextLineText !== undefined ? { lineNumber: nextLineNumber, text: nextLineText } : undefined;
+}
+
+export interface SharedClosingPrefix {
+	readonly lineNumber: number;
+	readonly startColumn: number;
+	readonly endColumn: number;
+	readonly text: string;
+}
+
+const sharedClosingPrefix = /^(?<indent>\s*)(?<closer>[\])}])(?<space>\s*)\S/;
+
+/**
+ * Finds the closing bracket of a fold at the start of the next line when that line also starts
+ * another fold, as in `} else {`. The bracket can then be drawn after the fold's placeholder.
+ */
+export function getSharedClosingPrefix(textModel: ITextModel, regions: FoldingRegions, index: number): SharedClosingPrefix | undefined {
+	const startLineNumber = regions.getStartLineNumber(index);
+	const lineNumber = regions.getEndLineNumber(index) + 1;
+	if (lineNumber > textModel.getLineCount()) {
+		return undefined;
+	}
+	const next = regions.findRange(lineNumber);
+	if (next === -1 || regions.getStartLineNumber(next) !== lineNumber) {
+		return undefined;
+	}
+	const content = textModel.getLineContent(lineNumber);
+	const groups = closerOnlyLine.test(content) ? undefined : sharedClosingPrefix.exec(content)?.groups;
+	if (!groups) {
+		return undefined;
+	}
+	const startColumn = groups.indent.length + 1;
+	const openingEndColumn = textModel.getLineLastNonWhitespaceColumn(startLineNumber);
+	const pair = openingEndColumn > 1 ? textModel.bracketPairs.matchBracket({ lineNumber: startLineNumber, column: openingEndColumn - 1 }) : null;
+	const closesFold = pair && pair[0].startLineNumber === startLineNumber && pair[1].startLineNumber !== startLineNumber
+		? pair[1].startLineNumber === lineNumber && pair[1].startColumn === startColumn
+		: textModel.getLineFirstNonWhitespaceColumn(startLineNumber) === startColumn && endsWithOpenerOf(textModel.getLineContent(startLineNumber), groups.closer);
+	if (!closesFold) {
+		return undefined;
+	}
+	return { lineNumber, startColumn, endColumn: startColumn + groups.closer.length + groups.space.length, text: groups.closer };
 }
 
 export interface FoldingModelChangeEvent {
@@ -36,6 +143,8 @@ export class FoldingModel implements IDisposable {
 
 	private _regions: FoldingRegions;
 	private _editorDecorationIds: string[];
+	private _showClosingLineInline = false;
+	private _wrappingColumn = -1;
 
 	private readonly _updateEventEmitter = new Emitter<FoldingModelChangeEvent>();
 	public readonly onDidChange: Event<FoldingModelChangeEvent> = this._updateEventEmitter.event;
@@ -43,6 +152,117 @@ export class FoldingModel implements IDisposable {
 	public get regions(): FoldingRegions { return this._regions; }
 	public get textModel() { return this._textModel; }
 	public get decorationProvider() { return this._decorationProvider; }
+
+	/**
+	 * Sets whether collapsed folds show their closing text on their first line.
+	 * @param wrappingColumn the column at which the editor wraps lines, or -1 if it does not wrap.
+	 * A fold whose first line would wrap with its closing text keeps the regular layout.
+	 */
+	public setShowClosingLineInline(showClosingLineInline: boolean, wrappingColumn = -1): void {
+		if (this._showClosingLineInline !== showClosingLineInline || this._wrappingColumn !== wrappingColumn) {
+			this._showClosingLineInline = showClosingLineInline;
+			this._wrappingColumn = wrappingColumn;
+			this.updatePost(this._regions);
+		}
+	}
+
+	public getInlineClosingLine(regions: FoldingRegions, index: number): InlineClosingLine | undefined {
+		if (!this._showClosingLineInline) {
+			return undefined;
+		}
+		const closingLine = getInlineClosingLine(this._textModel, regions, index);
+		return closingLine && this.fitsInOneRow(regions.getStartLineNumber(index), closingLine.text) ? closingLine : undefined;
+	}
+
+	private getSharedClosingPrefix(regions: FoldingRegions, index: number): SharedClosingPrefix | undefined {
+		if (!this._showClosingLineInline) {
+			return undefined;
+		}
+		const prefix = getSharedClosingPrefix(this._textModel, regions, index);
+		return prefix && this.fitsInOneRow(regions.getStartLineNumber(index), prefix.text) && this.fitsInOneRow(prefix.lineNumber) ? prefix : undefined;
+	}
+
+	/**
+	 * Whether a line, followed by the placeholder and the given closing text, fits in one row.
+	 */
+	private fitsInOneRow(lineNumber: number, closingText?: string): boolean {
+		if (this._wrappingColumn < 0) {
+			return true;
+		}
+		const content = this._textModel.getLineContent(lineNumber);
+		const width = CursorColumns.visibleColumnFromColumn(content, content.length + 1, this._textModel.getOptions().tabSize);
+		return width + (closingText !== undefined ? INLINE_PLACEHOLDER_COLUMNS + closingText.length : 0) <= this._wrappingColumn;
+	}
+
+	private getCollapsedDecorationOption(regions: FoldingRegions, index: number, isCollapsed: boolean, isHidden: boolean, isManual: boolean): IModelDecorationOptions {
+		const closingLine = isCollapsed && !isHidden ? this.getInlineClosingLine(regions, index) : undefined;
+		const sharedPrefix = isCollapsed && !isHidden && !closingLine ? this.getSharedClosingPrefix(regions, index) : undefined;
+		return this._decorationProvider.getDecorationOption(isCollapsed, isHidden, isManual, !!closingLine || !!sharedPrefix);
+	}
+
+	/**
+	 * Returns the closing text of each collapsed fold that is shown on the fold's first line: the rest
+	 * of its closing line, or the closing bracket at the start of the next line, as in `} else {`.
+	 */
+	public getJoinedRanges(): Range[] {
+		return this.getJoins().map(join => join.range);
+	}
+
+	/**
+	 * Returns the closing brackets that collapsed folds take from the start of the next line, as in `} else {`.
+	 */
+	public getSharedClosingPrefixRanges(): Range[] {
+		return this.getJoins().filter(join => join.isSharedPrefix).map(join => join.range);
+	}
+
+	private getJoins(): { range: Range; isSharedPrefix: boolean }[] {
+		const result: { range: Range; isSharedPrefix: boolean }[] = [];
+		let lastHiddenLine = -1;
+		for (let index = 0; this._showClosingLineInline && index < this._regions.length; index++) {
+			const endLineNumber = this._regions.getEndLineNumber(index);
+			if (!this._regions.isCollapsed(index) || endLineNumber <= lastHiddenLine) {
+				continue;
+			}
+			const closingLine = this.getInlineClosingLine(this._regions, index);
+			lastHiddenLine = closingLine?.lineNumber ?? endLineNumber;
+			const sharedPrefix = closingLine ? undefined : this.getSharedClosingPrefix(this._regions, index);
+			if (closingLine) {
+				result.push({ range: new Range(closingLine.lineNumber, this._textModel.getLineFirstNonWhitespaceColumn(closingLine.lineNumber), closingLine.lineNumber, this._textModel.getLineMaxColumn(closingLine.lineNumber)), isSharedPrefix: false });
+			} else if (sharedPrefix) {
+				result.push({ range: new Range(sharedPrefix.lineNumber, sharedPrefix.startColumn, sharedPrefix.lineNumber, sharedPrefix.endColumn), isSharedPrefix: true });
+			}
+		}
+		return result;
+	}
+
+	/**
+	 * Returns the inline closing line of the collapsed fold that starts on the given line.
+	 */
+	public getInlineClosingLineOfCollapsedRegion(startLineNumber: number): InlineClosingLine | undefined {
+		const index = this._regions.findRange(startLineNumber);
+		if (index === -1 || this._regions.getStartLineNumber(index) !== startLineNumber || !this._regions.isCollapsed(index)) {
+			return undefined;
+		}
+		return this.getInlineClosingLine(this._regions, index);
+	}
+
+	/**
+	 * Whether the position is in the closing text that a collapsed fold shows on its first line. The
+	 * cursor may stay there without unfolding.
+	 */
+	public isInInlineClosingText(lineNumber: number, column: number): boolean {
+		if (!this._showClosingLineInline || column < this._textModel.getLineFirstNonWhitespaceColumn(lineNumber)) {
+			return false;
+		}
+		for (const line of [lineNumber, lineNumber - 1]) {
+			for (let index = this._regions.findRange(line); index !== -1; index = this._regions.getParentIndex(index)) {
+				if (this._regions.isCollapsed(index) && this.getInlineClosingLine(this._regions, index)?.lineNumber === lineNumber) {
+					return true;
+				}
+			}
+		}
+		return false;
+	}
 
 	constructor(textModel: ITextModel, decorationProvider: IDecorationProvider) {
 		this._textModel = textModel;
@@ -68,10 +288,11 @@ export class FoldingModel implements IDisposable {
 					const isCollapsed = this._regions.isCollapsed(k);
 					if (endLineNumber <= dirtyRegionEndLine) {
 						const isManual = this.regions.getSource(k) !== FoldSource.provider;
-						accessor.changeDecorationOptions(this._editorDecorationIds[k], this._decorationProvider.getDecorationOption(isCollapsed, endLineNumber <= lastHiddenLine, isManual));
+						const isHidden = endLineNumber <= lastHiddenLine;
+						accessor.changeDecorationOptions(this._editorDecorationIds[k], this.getCollapsedDecorationOption(this._regions, k, isCollapsed, isHidden, isManual));
 					}
 					if (isCollapsed && endLineNumber > lastHiddenLine) {
-						lastHiddenLine = endLineNumber;
+						lastHiddenLine = this.getInlineClosingLine(this._regions, k)?.lineNumber ?? endLineNumber;
 					}
 					k++;
 				}
@@ -87,7 +308,8 @@ export class FoldingModel implements IDisposable {
 					const newCollapseState = !this._regions.isCollapsed(index);
 					this._regions.setCollapsed(index, newCollapseState);
 
-					dirtyRegionEndLine = Math.max(dirtyRegionEndLine, this._regions.getEndLineNumber(index));
+					const closingLineNumber = this.getInlineClosingLine(this._regions, index)?.lineNumber;
+					dirtyRegionEndLine = Math.max(dirtyRegionEndLine, closingLineNumber ?? this._regions.getEndLineNumber(index));
 				}
 			}
 			updateDecorationsUntil(this._regions.length);
@@ -149,9 +371,10 @@ export class FoldingModel implements IDisposable {
 				endLineNumber: endLineNumber,
 				endColumn: this._textModel.getLineMaxColumn(endLineNumber) + 1
 			};
-			newEditorDecorations.push({ range: decorationRange, options: this._decorationProvider.getDecorationOption(isCollapsed, endLineNumber <= lastHiddenLine, isManual) });
+			const isHidden = endLineNumber <= lastHiddenLine;
+			newEditorDecorations.push({ range: decorationRange, options: this.getCollapsedDecorationOption(newRegions, index, isCollapsed, isHidden, isManual) });
 			if (isCollapsed && endLineNumber > lastHiddenLine) {
-				lastHiddenLine = endLineNumber;
+				lastHiddenLine = this.getInlineClosingLine(newRegions, index)?.lineNumber ?? endLineNumber;
 			}
 		}
 		this._decorationProvider.changeDecorations(accessor => this._editorDecorationIds = accessor.deltaDecorations(this._editorDecorationIds, newEditorDecorations));

@@ -1152,6 +1152,13 @@ export interface ICodeEditor extends editorCommon.IEditor {
 	setHiddenAreas(ranges: IRange[], source?: unknown): void;
 
 	/**
+	 * Set ranges that each start at the end of a visible line and end in a hidden line. The hidden
+	 * line's text after the range end is shown at the end of the visible line.
+	 * @internal
+	 */
+	setJoinedRanges(ranges: IRange[]): void;
+
+	/**
 	 * Sets the editor aria options, primarily the active descendent.
 	 * @internal
 	 */

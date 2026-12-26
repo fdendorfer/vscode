@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 import assert from 'assert';
 import { escapeRegExpCharacters } from '../../../../../base/common/strings.js';
+import { DisposableStore } from '../../../../../base/common/lifecycle.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { EditOperation } from '../../../../common/core/editOperation.js';
 import { Position } from '../../../../common/core/position.js';
@@ -12,10 +13,12 @@ import { Selection } from '../../../../common/core/selection.js';
 import { IModelDecorationsChangeAccessor, ITextModel, TrackedRangeStickiness } from '../../../../common/model.js';
 import { ModelDecorationOptions } from '../../../../common/model/textModel.js';
 import { toSelectedLines } from '../../browser/folding.js';
-import { FoldingModel, getNextFoldLine, getParentFoldLine, getPreviousFoldLine, setCollapseStateAtLevel, setCollapseStateForMatchingLines, setCollapseStateForRest, setCollapseStateLevelsDown, setCollapseStateLevelsUp, setCollapseStateUp } from '../../browser/foldingModel.js';
+import { FoldingModel, getInlineClosingLine, getInlineClosingText, getNextFoldLine, getSharedClosingPrefix, getParentFoldLine, getPreviousFoldLine, setCollapseStateAtLevel, setCollapseStateForMatchingLines, setCollapseStateForRest, setCollapseStateLevelsDown, setCollapseStateLevelsUp, setCollapseStateUp } from '../../browser/foldingModel.js';
 import { FoldingRegion, FoldingRegions, FoldRange, FoldSource } from '../../browser/foldingRanges.js';
 import { computeRanges } from '../../browser/indentRangeProvider.js';
-import { createTextModel } from '../../../../test/common/testTextModel.js';
+import { createModelServices, createTextModel, instantiateTextModel } from '../../../../test/common/testTextModel.js';
+import { ILanguageService } from '../../../../common/languages/language.js';
+import { ILanguageConfigurationService } from '../../../../common/languages/languageConfigurationRegistry.js';
 
 
 interface ExpectedRegion {
@@ -1000,5 +1003,115 @@ suite('Folding Model', () => {
 		// Selection spanning lines 2-3: removes only the first manual range
 		foldingModel.removeManualRanges([new Range(2, 1, 3, 1)]);
 		assertRanges(foldingModel, [r(1, 5), r(4, 5)]);
+	});
+});
+
+suite('Folding Model - inline closing text', () => {
+	const store = ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('only closers of the folded block are drawn inline', () => {
+		const lines = [
+		/* 1*/	'function a() {',
+		/* 2*/	'  foo(() => {',
+		/* 3*/	'    bar();',
+		/* 4*/	'  });',
+		/* 5*/	'}',
+		/* 6*/	'<div>',
+		/* 7*/	'  text',
+		/* 8*/	'</div>',
+		/* 9*/	'if (x) {',
+		/*10*/	'  y();',
+		/*11*/	'} else {',
+		/*12*/	'  z();',
+		/*13*/	'}',
+		/*14*/	'<html>',
+		/*15*/	'<body>',
+		/*16*/	'  x',
+		/*17*/	'</body>',
+		/*18*/	'</html>',
+		/*19*/	'class A {',
+		/*20*/	'public:',
+		/*21*/	'  int x;',
+		/*22*/	'};'];
+
+		const disposables = store.add(new DisposableStore());
+		const instantiationService = createModelServices(disposables);
+		const languageId = 'inlineClosingTextMode';
+		disposables.add(instantiationService.get(ILanguageService).registerLanguage({ id: languageId }));
+		disposables.add(instantiationService.get(ILanguageConfigurationService).register(languageId, { brackets: [['{', '}'], ['(', ')']] }));
+		const textModel = disposables.add(instantiateTextModel(instantiationService, lines.join('\n'), languageId));
+
+		const ranges: [number, number][] = [[1, 5], [2, 4], [1, 4], [2, 3], [6, 8], [9, 11], [11, 13], [14, 17], [14, 18], [20, 22], [19, 22]];
+		assert.deepStrictEqual(
+			ranges.map(([start, end]) => [start, end, getInlineClosingText(textModel, start, end)]),
+			[
+				[1, 5, '}'],
+				[2, 4, '});'],
+				[1, 4, undefined],
+				[2, 3, undefined],
+				[6, 8, '</div>'],
+				[9, 11, undefined],
+				[11, 13, '}'],
+				[14, 17, undefined],
+				[14, 18, '</html>'],
+				[20, 22, undefined],
+				[19, 22, '};'],
+			]
+		);
+
+		// Ranges ending one line before their closer, as most providers report them
+		const regions = FoldingRegions.fromFoldRanges([[1, 4], [2, 3], [6, 7], [9, 10], [11, 12]].map(([startLineNumber, endLineNumber]) =>
+			({ startLineNumber, endLineNumber, type: undefined, isCollapsed: true, source: FoldSource.provider })));
+		assert.deepStrictEqual(
+			[0, 1, 2, 3, 4].map(index => [getInlineClosingLine(textModel, regions, index), getSharedClosingPrefix(textModel, regions, index)]),
+			[
+				[{ lineNumber: 5, text: '}' }, undefined],
+				[{ lineNumber: 4, text: '});' }, undefined],
+				[{ lineNumber: 8, text: '</div>' }, undefined],
+				[undefined, { lineNumber: 11, startColumn: 1, endColumn: 3, text: '}' }],
+				[{ lineNumber: 13, text: '}' }, undefined],
+			]
+		);
+	});
+
+	test('closing lines are joined only with the inline setting', () => {
+		const disposables = store.add(new DisposableStore());
+		const instantiationService = createModelServices(disposables);
+		const languageId = 'inlineClosingSettingMode';
+		disposables.add(instantiationService.get(ILanguageService).registerLanguage({ id: languageId }));
+		disposables.add(instantiationService.get(ILanguageConfigurationService).register(languageId, { brackets: [['{', '}']] }));
+		const textModel = disposables.add(instantiateTextModel(instantiationService, ['function a() {', '  x;', '}', 'if (x) {', '  y;', '} else {', '  z;', '}'].join('\n'), languageId));
+		const foldingModel = new FoldingModel(textModel, new TestDecorationProvider(textModel));
+		foldingModel.update(FoldingRegions.fromFoldRanges([[1, 2], [4, 5], [6, 7]].map(([startLineNumber, endLineNumber]) =>
+			({ startLineNumber, endLineNumber, type: undefined, isCollapsed: true, source: FoldSource.provider }))));
+
+		const joinedRanges = () => foldingModel.getJoinedRanges().map(range => range.toString());
+		const show = joinedRanges();
+		foldingModel.setShowClosingLineInline(true);
+		const inline = joinedRanges();
+		assert.deepStrictEqual({ show, inline }, { show: [], inline: ['[3,1 -> 3,2]', '[6,1 -> 6,3]', '[8,1 -> 8,2]'] });
+		foldingModel.dispose();
+	});
+
+	test('a fold whose first line would wrap with its closing text keeps the regular layout', () => {
+		const disposables = store.add(new DisposableStore());
+		const instantiationService = createModelServices(disposables);
+		const languageId = 'inlineClosingWrapMode';
+		disposables.add(instantiationService.get(ILanguageService).registerLanguage({ id: languageId }));
+		disposables.add(instantiationService.get(ILanguageConfigurationService).register(languageId, { brackets: [['{', '}']] }));
+		const textModel = disposables.add(instantiateTextModel(instantiationService, ['function a() {', '  x;', '}', 'if (x) {', '  y;', '} else {', '  z;', '}'].join('\n'), languageId));
+		const foldingModel = new FoldingModel(textModel, new TestDecorationProvider(textModel));
+		foldingModel.update(FoldingRegions.fromFoldRanges([[1, 2], [4, 5], [6, 7]].map(([startLineNumber, endLineNumber]) =>
+			({ startLineNumber, endLineNumber, type: undefined, isCollapsed: true, source: FoldSource.provider }))));
+
+		const joinedRanges = (wrappingColumn: number) => {
+			foldingModel.setShowClosingLineInline(true, wrappingColumn);
+			return foldingModel.getJoinedRanges().map(range => range.toString());
+		};
+		assert.deepStrictEqual(
+			{ wide: joinedRanges(17), narrow: joinedRanges(16), narrowest: joinedRanges(10) },
+			{ wide: ['[3,1 -> 3,2]', '[6,1 -> 6,3]', '[8,1 -> 8,2]'], narrow: ['[6,1 -> 6,3]', '[8,1 -> 8,2]'], narrowest: [] }
+		);
+		foldingModel.dispose();
 	});
 });

@@ -5,7 +5,7 @@
 
 import { Codicon } from '../../../../base/common/codicons.js';
 import { ICodeEditor } from '../../../browser/editorBrowser.js';
-import { IModelDecorationOptions, IModelDecorationsChangeAccessor, MinimapPosition, TrackedRangeStickiness } from '../../../common/model.js';
+import { IModelDecorationOptions, IModelDecorationsChangeAccessor, InjectedTextCursorStops, MinimapPosition, TrackedRangeStickiness } from '../../../common/model.js';
 import { ModelDecorationOptions } from '../../../common/model/textModel.js';
 import { IDecorationProvider } from './foldingModel.js';
 import { localize } from '../../../../nls.js';
@@ -23,12 +23,22 @@ export const foldingManualExpandedIcon = registerIcon('folding-manual-expanded',
 
 const foldedBackgroundMinimap = { color: themeColorFromId(foldBackground), position: MinimapPosition.Inline };
 
+export const INLINE_PLACEHOLDER_CLASS_NAME = 'inline-folded-placeholder';
+
 const collapsed = localize('linesCollapsed', "Click to expand the range.");
 const expanded = localize('linesExpanded', "Click to collapse the range.");
 
 export class FoldingDecorationProvider implements IDecorationProvider {
 
-	private static readonly COLLAPSED_VISUAL_DECORATION = ModelDecorationOptions.register({
+	private static readonly collapsedRawOptions = new Map<ModelDecorationOptions, IModelDecorationOptions>();
+
+	private static registerCollapsed(options: IModelDecorationOptions): ModelDecorationOptions {
+		const registered = ModelDecorationOptions.register(options);
+		FoldingDecorationProvider.collapsedRawOptions.set(registered, options);
+		return registered;
+	}
+
+	private static readonly COLLAPSED_VISUAL_DECORATION = FoldingDecorationProvider.registerCollapsed({
 		description: 'folding-collapsed-visual-decoration',
 		stickiness: TrackedRangeStickiness.AlwaysGrowsWhenTypingAtEdges,
 		afterContentClassName: 'inline-folded',
@@ -37,7 +47,7 @@ export class FoldingDecorationProvider implements IDecorationProvider {
 		firstLineDecorationClassName: ThemeIcon.asClassName(foldingCollapsedIcon),
 	});
 
-	private static readonly COLLAPSED_HIGHLIGHTED_VISUAL_DECORATION = ModelDecorationOptions.register({
+	private static readonly COLLAPSED_HIGHLIGHTED_VISUAL_DECORATION = FoldingDecorationProvider.registerCollapsed({
 		description: 'folding-collapsed-highlighted-visual-decoration',
 		stickiness: TrackedRangeStickiness.AlwaysGrowsWhenTypingAtEdges,
 		afterContentClassName: 'inline-folded',
@@ -48,7 +58,7 @@ export class FoldingDecorationProvider implements IDecorationProvider {
 		firstLineDecorationClassName: ThemeIcon.asClassName(foldingCollapsedIcon)
 	});
 
-	private static readonly MANUALLY_COLLAPSED_VISUAL_DECORATION = ModelDecorationOptions.register({
+	private static readonly MANUALLY_COLLAPSED_VISUAL_DECORATION = FoldingDecorationProvider.registerCollapsed({
 		description: 'folding-manually-collapsed-visual-decoration',
 		stickiness: TrackedRangeStickiness.AlwaysGrowsWhenTypingAtEdges,
 		afterContentClassName: 'inline-folded',
@@ -57,7 +67,7 @@ export class FoldingDecorationProvider implements IDecorationProvider {
 		firstLineDecorationClassName: ThemeIcon.asClassName(foldingManualCollapsedIcon)
 	});
 
-	private static readonly MANUALLY_COLLAPSED_HIGHLIGHTED_VISUAL_DECORATION = ModelDecorationOptions.register({
+	private static readonly MANUALLY_COLLAPSED_HIGHLIGHTED_VISUAL_DECORATION = FoldingDecorationProvider.registerCollapsed({
 		description: 'folding-manually-collapsed-highlighted-visual-decoration',
 		stickiness: TrackedRangeStickiness.AlwaysGrowsWhenTypingAtEdges,
 		afterContentClassName: 'inline-folded',
@@ -68,7 +78,7 @@ export class FoldingDecorationProvider implements IDecorationProvider {
 		firstLineDecorationClassName: ThemeIcon.asClassName(foldingManualCollapsedIcon)
 	});
 
-	private static readonly NO_CONTROLS_COLLAPSED_RANGE_DECORATION = ModelDecorationOptions.register({
+	private static readonly NO_CONTROLS_COLLAPSED_RANGE_DECORATION = FoldingDecorationProvider.registerCollapsed({
 		description: 'folding-no-controls-range-decoration',
 		stickiness: TrackedRangeStickiness.AlwaysGrowsWhenTypingAtEdges,
 		afterContentClassName: 'inline-folded',
@@ -76,7 +86,7 @@ export class FoldingDecorationProvider implements IDecorationProvider {
 		linesDecorationsTooltip: collapsed,
 	});
 
-	private static readonly NO_CONTROLS_COLLAPSED_HIGHLIGHTED_RANGE_DECORATION = ModelDecorationOptions.register({
+	private static readonly NO_CONTROLS_COLLAPSED_HIGHLIGHTED_RANGE_DECORATION = FoldingDecorationProvider.registerCollapsed({
 		description: 'folding-no-controls-range-decoration',
 		stickiness: TrackedRangeStickiness.AlwaysGrowsWhenTypingAtEdges,
 		afterContentClassName: 'inline-folded',
@@ -133,10 +143,35 @@ export class FoldingDecorationProvider implements IDecorationProvider {
 
 	public showFoldingHighlights: boolean = true;
 
+	private readonly inlinePlaceholderOptions = new Map<IModelDecorationOptions, ModelDecorationOptions>();
+
 	constructor(private readonly editor: ICodeEditor) {
 	}
 
-	getDecorationOption(isCollapsed: boolean, isHidden: boolean, isManual: boolean): IModelDecorationOptions {
+	getDecorationOption(isCollapsed: boolean, isHidden: boolean, isManual: boolean, hasInlinePlaceholder = false): IModelDecorationOptions {
+		const options = this.getBaseDecorationOption(isCollapsed, isHidden, isManual);
+		return hasInlinePlaceholder ? this.withInlinePlaceholder(options) : options;
+	}
+
+	private withInlinePlaceholder(options: ModelDecorationOptions): ModelDecorationOptions {
+		const raw = FoldingDecorationProvider.collapsedRawOptions.get(options);
+		if (!raw) {
+			return options;
+		}
+		let result = this.inlinePlaceholderOptions.get(options);
+		if (!result) {
+			result = ModelDecorationOptions.createDynamic({
+				...raw,
+				description: raw.description + '-inline-placeholder',
+				afterContentClassName: undefined,
+				before: { content: '\u22EF', inlineClassName: INLINE_PLACEHOLDER_CLASS_NAME, inlineClassNameAffectsLetterSpacing: true, cursorStops: InjectedTextCursorStops.Both },
+			});
+			this.inlinePlaceholderOptions.set(options, result);
+		}
+		return result;
+	}
+
+	private getBaseDecorationOption(isCollapsed: boolean, isHidden: boolean, isManual: boolean): ModelDecorationOptions {
 		if (isHidden) { // is inside another collapsed region
 			return FoldingDecorationProvider.HIDDEN_RANGE_DECORATION;
 		}

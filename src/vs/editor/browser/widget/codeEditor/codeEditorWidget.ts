@@ -641,6 +641,10 @@ export class CodeEditorWidget extends Disposable implements editorBrowser.ICodeE
 		this._modelData?.viewModel.setHiddenAreas(ranges.map(r => Range.lift(r)), source, forceUpdate);
 	}
 
+	public setJoinedRanges(ranges: IRange[]): void {
+		this._modelData?.viewModel.setJoinedRanges(ranges.map(r => Range.lift(r)));
+	}
+
 	public getVisibleColumnFromPosition(rawPosition: IPosition): number {
 		if (!this._modelData) {
 			return rawPosition.column;
