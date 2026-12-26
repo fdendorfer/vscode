@@ -1965,7 +1965,12 @@ export class TextModel extends Disposable implements model.ITextModel, IDecorati
 		const movedInOverviewRuler = nodeWasInOverviewRuler !== nodeIsInOverviewRuler;
 		const changedWhetherInjectedText = isOptionsInjectedText(options) !== isNodeInjectedText(node);
 		if (movedInOverviewRuler || changedWhetherInjectedText) {
+			// The node's offsets are relative to its ancestors, so make them absolute before it moves to another tree
+			const range = this._decorationsTree.getNodeRange(this, node);
+			const startOffset = node.cachedAbsoluteStart;
+			const endOffset = node.cachedAbsoluteEnd;
 			this._decorationsTree.delete(node);
+			node.reset(this.getVersionId(), startOffset, endOffset, range);
 			node.setOptions(options);
 			this._decorationsTree.insert(node);
 		} else {
