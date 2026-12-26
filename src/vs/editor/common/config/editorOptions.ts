@@ -6604,7 +6604,7 @@ export const EditorOptions = {
 		{
 			enumDescriptions: [
 				nls.localize('foldingClosingLine.show', "Show the closing line of a folded range on its own line."),
-				nls.localize('foldingClosingLine.inline', "Show the closing line of a folded range after its placeholder when it only contains closing brackets or tags, and hide it with the range."),
+				nls.localize('foldingClosingLine.inline', "Show the closing line of a folded range after its placeholder when it only contains closing brackets or tags, and hide it with the range. Not applied while screen reader support is on."),
 			],
 			description: nls.localize('foldingClosingLine', "Controls how the line that closes a folded range is shown.")
 		}

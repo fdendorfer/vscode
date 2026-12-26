@@ -42,6 +42,7 @@ import { CommandsRegistry } from '../../../../platform/commands/common/commands.
 import { URI } from '../../../../base/common/uri.js';
 import { IModelService } from '../../../common/services/model.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
+import { AccessibilitySupport } from '../../../../platform/accessibility/common/accessibility.js';
 
 const CONTEXT_FOLDING_ENABLED = new RawContextKey<boolean>('foldingEnabled', false);
 
@@ -174,8 +175,8 @@ export class FoldingController extends Disposable implements IEditorContribution
 			if (e.hasChanged(EditorOption.unfoldOnClickAfterEndOfLine)) {
 				this._unfoldOnClickAfterEndOfLine = this.editor.getOptions().get(EditorOption.unfoldOnClickAfterEndOfLine);
 			}
-			if (e.hasChanged(EditorOption.foldingClosingLine)) {
-				this.foldingModel?.setShowClosingLineInline(this.editor.getOption(EditorOption.foldingClosingLine) === 'inline');
+			if (e.hasChanged(EditorOption.foldingClosingLine) || e.hasChanged(EditorOption.accessibilitySupport)) {
+				this.foldingModel?.setShowClosingLineInline(this.isClosingLineInline());
 			}
 			if (e.hasChanged(EditorOption.foldingImportsByDefault)) {
 				this._foldingImportsByDefault = this.editor.getOptions().get(EditorOption.foldingImportsByDefault);
@@ -238,7 +239,7 @@ export class FoldingController extends Disposable implements IEditorContribution
 
 		this._currentModelHasFoldedImports = false;
 		this.foldingModel = new FoldingModel(model, this.foldingDecorationProvider);
-		this.foldingModel.setShowClosingLineInline(this.editor.getOption(EditorOption.foldingClosingLine) === 'inline');
+		this.foldingModel.setShowClosingLineInline(this.isClosingLineInline());
 		this.localToDispose.add(this.foldingModel);
 
 		this.hiddenRangeModel = new HiddenRangeModel(this.foldingModel);
@@ -352,6 +353,15 @@ export class FoldingController extends Disposable implements IEditorContribution
 				return null;
 			});
 		}
+	}
+
+	/**
+	 * Whether collapsed folds show their closing line inline. Screen reader users keep the regular
+	 * layout, which reads each line as it is in the file.
+	 */
+	private isClosingLineInline(): boolean {
+		return this.editor.getOption(EditorOption.foldingClosingLine) === 'inline'
+			&& this.editor.getOption(EditorOption.accessibilitySupport) !== AccessibilitySupport.Enabled;
 	}
 
 	private onHiddenRangesChanges(hiddenRanges: IRange[]) {

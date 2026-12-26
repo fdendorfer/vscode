@@ -1073,4 +1073,23 @@ suite('Folding Model - inline closing text', () => {
 			]
 		);
 	});
+
+	test('closing lines are joined only with the inline setting', () => {
+		const disposables = store.add(new DisposableStore());
+		const instantiationService = createModelServices(disposables);
+		const languageId = 'inlineClosingSettingMode';
+		disposables.add(instantiationService.get(ILanguageService).registerLanguage({ id: languageId }));
+		disposables.add(instantiationService.get(ILanguageConfigurationService).register(languageId, { brackets: [['{', '}']] }));
+		const textModel = disposables.add(instantiateTextModel(instantiationService, ['function a() {', '  x;', '}', 'if (x) {', '  y;', '} else {', '  z;', '}'].join('\n'), languageId));
+		const foldingModel = new FoldingModel(textModel, new TestDecorationProvider(textModel));
+		foldingModel.update(FoldingRegions.fromFoldRanges([[1, 2], [4, 5], [6, 7]].map(([startLineNumber, endLineNumber]) =>
+			({ startLineNumber, endLineNumber, type: undefined, isCollapsed: true, source: FoldSource.provider }))));
+
+		const joinedRanges = () => foldingModel.getJoinedRanges().map(range => range.toString());
+		const show = joinedRanges();
+		foldingModel.setShowClosingLineInline(true);
+		const inline = joinedRanges();
+		assert.deepStrictEqual({ show, inline }, { show: [], inline: ['[3,1 -> 3,2]', '[6,1 -> 6,3]', '[8,1 -> 8,2]'] });
+		foldingModel.dispose();
+	});
 });

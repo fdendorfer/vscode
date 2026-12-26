@@ -69,10 +69,7 @@ export class CursorMoveCommands {
 		}
 		const byModel = this._moveToLineStartByModel(viewModel, cursor, inSelectionMode);
 		// The start of a line whose leading text is shown on the row above stays on the cursor's row
-		const converter = viewModel.coordinatesConverter;
-		const modelLineNumber = cursor.modelState.position.lineNumber;
-		if (byModel.modelState && converter.getViewLineNumberOfModelPosition(modelLineNumber, 1) === currentViewStatelineNumber
-			&& converter.convertModelPositionToViewPosition(byModel.modelState.position).lineNumber !== currentViewStatelineNumber) {
+		if (byModel.modelState && viewModel.coordinatesConverter.getModelLineNumberOfViewLineStart(byModel.modelState.position) !== byModel.modelState.position.lineNumber) {
 			return this._moveToLineStartByView(viewModel, cursor, inSelectionMode);
 		}
 		return byModel;

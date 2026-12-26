@@ -507,6 +507,18 @@ export class ViewModelLinesFromProjectedModel implements IViewModelLines {
 		return new viewEvents.ViewLinesDeletedEvent(outputFromLineNumber, outputToLineNumber);
 	}
 
+	/**
+	 * Whether lines inserted at the given line follow a joined line that ends a hidden area. They stay
+	 * visible, like lines typed after the closing bracket shown at the end of a collapsed fold.
+	 */
+	private isAfterJoinedLineAtEndOfHiddenArea(fromLineNumber: number): boolean {
+		const nextLine = this.modelLineProjections[fromLineNumber - 1];
+		if (!nextLine || !nextLine.isVisible()) {
+			return false;
+		}
+		return this.joinedRangeDecorationIds.some(id => this.model.getDecorationRange(id)?.startLineNumber === fromLineNumber - 1);
+	}
+
 	public onModelLinesInserted(versionId: number | null, fromLineNumber: number, _toLineNumber: number, lineBreaks: (ModelLineProjectionData | null)[]): viewEvents.ViewLinesInsertedEvent | null {
 		if (!versionId || versionId <= this._validModelVersionId) {
 			// Here we check for versionId in case the lines were reconstructed in the meantime.
@@ -515,9 +527,7 @@ export class ViewModelLinesFromProjectedModel implements IViewModelLines {
 		}
 
 		// cannot use this.getHiddenAreas() because those decorations have already seen the effect of this model change
-		// Lines inserted after the last line of a hidden area stay visible, as the area does not grow
-		const nextLine = this.modelLineProjections[fromLineNumber - 1];
-		const isInHiddenArea = (fromLineNumber > 2 && !this.modelLineProjections[fromLineNumber - 2].isVisible() && !!nextLine && !nextLine.isVisible());
+		const isInHiddenArea = (fromLineNumber > 2 && !this.modelLineProjections[fromLineNumber - 2].isVisible() && !this.isAfterJoinedLineAtEndOfHiddenArea(fromLineNumber));
 
 		const outputFromLineNumber = (fromLineNumber === 1 ? 1 : this.projectedModelLineLineCounts.getPrefixSum(fromLineNumber - 1) + 1);
 
@@ -1093,8 +1103,7 @@ export class ViewModelLinesFromProjectedModel implements IViewModelLines {
 			if (belowHiddenRanges) {
 				r = this.modelLineProjections[lineIndex].getViewPositionOfModelPosition(deltaLineNumber, 1, affinity);
 			} else {
-				// A hidden position is shown after any text injected at the end of the visible line above
-				r = this.modelLineProjections[lineIndex].getViewPositionOfModelPosition(deltaLineNumber, this.model.getLineMaxColumn(lineIndex + 1), affinity === PositionAffinity.None ? PositionAffinity.Right : affinity);
+				r = this.modelLineProjections[lineIndex].getViewPositionOfModelPosition(deltaLineNumber, this.model.getLineMaxColumn(lineIndex + 1), affinity);
 			}
 		} else {
 			r = this.modelLineProjections[inputLineNumber - 1].getViewPositionOfModelPosition(deltaLineNumber, inputColumn, affinity);
@@ -1119,6 +1128,15 @@ export class ViewModelLinesFromProjectedModel implements IViewModelLines {
 			const end = this.convertModelPositionToViewPosition(modelRange.endLineNumber, modelRange.endColumn, PositionAffinity.Left);
 			return new Range(start.lineNumber, start.column, end.lineNumber, end.column);
 		}
+	}
+
+	public getModelLineNumberOfViewLineStart(modelLineNumber: number, modelColumn: number): number {
+		const joinedIntoLineNumber = this.joinedRangeDecorationIds.length ? this.getJoins().byJoinedLine.get(modelLineNumber) : undefined;
+		if (joinedIntoLineNumber === undefined) {
+			return modelLineNumber;
+		}
+		const viewLineNumber = this.convertModelPositionToViewPosition(modelLineNumber, modelColumn).lineNumber;
+		return this.convertViewPositionToModelPosition(viewLineNumber, 1).lineNumber;
 	}
 
 	public getViewLineNumberOfModelPosition(modelLineNumber: number, modelColumn: number): number {
@@ -1395,8 +1413,7 @@ class CoordinatesConverter implements ICoordinatesConverter {
 	}
 
 	public getModelLineNumberOfViewLineStart(modelPosition: Position): number {
-		const viewLineNumber = this._lines.convertModelPositionToViewPosition(modelPosition.lineNumber, modelPosition.column).lineNumber;
-		return this._lines.convertViewPositionToModelPosition(viewLineNumber, 1).lineNumber;
+		return this._lines.getModelLineNumberOfViewLineStart(modelPosition.lineNumber, modelPosition.column);
 	}
 }
 
