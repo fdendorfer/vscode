@@ -322,6 +322,9 @@ export class NotebookMultiCursorController extends Disposable implements INotebo
 			},
 			getViewLineNumberOfModelPosition(modelLineNumber: number, modelColumn: number): number {
 				return modelLineNumber;
+			},
+			getModelLineNumberOfViewLineStart(modelPosition: Position): number {
+				return modelPosition.lineNumber;
 			}
 		};
 	}

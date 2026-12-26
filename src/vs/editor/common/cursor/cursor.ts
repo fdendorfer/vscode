@@ -617,7 +617,8 @@ export class CursorsController extends Disposable {
 	public cut(eventsCollector: ViewModelEventsCollector, source?: string | null | undefined): void {
 		const reason = EditSources.cursor({ kind: 'cut', detailedSource: source });
 		this._executeEdit(() => {
-			this._executeEditOperation(DeleteOperations.cut(this.context.cursorConfig, this._model, this.getSelections()), reason);
+			const selections = this.getSelections().map(selection => selection.isEmpty() ? Selection.fromPositions(new Position(this.context.coordinatesConverter.getModelLineNumberOfViewLineStart(selection.getPosition()), 1)) : selection);
+			this._executeEditOperation(DeleteOperations.cut(this.context.cursorConfig, this._model, selections), reason);
 		}, eventsCollector, source);
 	}
 

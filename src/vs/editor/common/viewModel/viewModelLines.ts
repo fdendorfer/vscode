@@ -1393,6 +1393,11 @@ class CoordinatesConverter implements ICoordinatesConverter {
 	public getViewLineNumberOfModelPosition(modelLineNumber: number, modelColumn: number): number {
 		return this._lines.getViewLineNumberOfModelPosition(modelLineNumber, modelColumn);
 	}
+
+	public getModelLineNumberOfViewLineStart(modelPosition: Position): number {
+		const viewLineNumber = this._lines.convertModelPositionToViewPosition(modelPosition.lineNumber, modelPosition.column).lineNumber;
+		return this._lines.convertViewPositionToModelPosition(viewLineNumber, 1).lineNumber;
+	}
 }
 
 const enum IndentGuideRepeatOption {

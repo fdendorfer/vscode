@@ -565,7 +565,14 @@ export class DeleteLinesAction extends EditorAction {
 
 	private _getLinesToRemove(editor: IActiveCodeEditor): IDeleteLinesOperation[] {
 		// Construct delete operations
+		const converter = editor._getViewModel()?.coordinatesConverter;
 		const operations: IDeleteLinesOperation[] = editor.getSelections().map((s) => {
+			if (s.isEmpty() && converter) {
+				const lineNumber = converter.getModelLineNumberOfViewLineStart(s.getPosition());
+				if (lineNumber !== s.startLineNumber) {
+					s = Selection.fromPositions(new Position(lineNumber, editor.getModel().getLineMaxColumn(lineNumber)));
+				}
+			}
 
 			let endLineNumber = s.endLineNumber;
 			if (s.startLineNumber < s.endLineNumber && s.endColumn === 1) {

@@ -27,6 +27,11 @@ export interface ICoordinatesConverter {
 	modelPositionIsVisible(modelPosition: Position): boolean;
 	getModelLineViewLineCount(modelLineNumber: number): number;
 	getViewLineNumberOfModelPosition(modelLineNumber: number, modelColumn: number): number;
+	/**
+	 * Returns the model line that starts the view line showing the given model position. It differs
+	 * from the position's line when text of a later line is joined to the end of a view line.
+	 */
+	getModelLineNumberOfViewLineStart(modelPosition: Position): number;
 }
 
 export class IdentityCoordinatesConverter implements ICoordinatesConverter {
@@ -101,5 +106,9 @@ export class IdentityCoordinatesConverter implements ICoordinatesConverter {
 
 	public getViewLineNumberOfModelPosition(modelLineNumber: number, modelColumn: number): number {
 		return modelLineNumber;
+	}
+
+	public getModelLineNumberOfViewLineStart(modelPosition: Position): number {
+		return modelPosition.lineNumber;
 	}
 }

@@ -103,7 +103,8 @@ export function getSharedClosingPrefix(textModel: ITextModel, regions: FoldingRe
 	if (next === -1 || regions.getStartLineNumber(next) !== lineNumber) {
 		return undefined;
 	}
-	const groups = sharedClosingPrefix.exec(textModel.getLineContent(lineNumber))?.groups;
+	const content = textModel.getLineContent(lineNumber);
+	const groups = closerOnlyLine.test(content) ? undefined : sharedClosingPrefix.exec(content)?.groups;
 	if (!groups) {
 		return undefined;
 	}

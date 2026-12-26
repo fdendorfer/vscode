@@ -1051,7 +1051,7 @@ export class ViewModel extends Disposable implements IViewModel {
 			// some (maybe all) empty selections
 			let prevModelLineNumber = 0;
 			for (const modelRange of modelRanges) {
-				const modelLineNumber = modelRange.startLineNumber;
+				const modelLineNumber = modelRange.isEmpty() ? this.coordinatesConverter.getModelLineNumberOfViewLineStart(modelRange.getStartPosition()) : modelRange.startLineNumber;
 				if (modelRange.isEmpty()) {
 					if (modelLineNumber !== prevModelLineNumber) {
 						pushRange(new Range(modelLineNumber, this.model.getLineMinColumn(modelLineNumber), modelLineNumber, this.model.getLineMaxColumn(modelLineNumber)), newLineCharacter);

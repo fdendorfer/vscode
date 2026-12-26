@@ -173,6 +173,15 @@ suite('ViewModel', () => {
 		});
 	});
 
+	test('copying an empty selection on joined text copies the line that starts the view line', () => {
+		testViewModel(['if (a) {', '\tx;', '} else {', '\ty;', '}'], {}, (viewModel, model) => {
+			viewModel.setHiddenAreas([new Range(2, 1, 2, 1), new Range(4, 1, 5, 1)]);
+			viewModel.setJoinedRanges([new Range(3, 1, 3, 3), new Range(5, 1, 5, 2)]);
+			const copy = (lineNumber: number, column: number) => viewModel.getPlainTextToCopy([new Range(lineNumber, column, lineNumber, column)], true, false).sourceText;
+			assert.deepStrictEqual([copy(3, 2), copy(3, 4), copy(5, 2)], ['if (a) {\n', '} else {\n', '} else {\n']);
+		});
+	});
+
 	function assertGetPlainTextToCopy(text: string[], ranges: Range[], emptySelectionClipboard: boolean, expected: string | string[]): void {
 		testViewModel(text, {}, (viewModel, model) => {
 			const actual = viewModel.getPlainTextToCopy(ranges, emptySelectionClipboard, false);
